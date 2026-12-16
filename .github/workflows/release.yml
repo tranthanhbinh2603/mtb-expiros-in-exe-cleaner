@@ -20,6 +20,7 @@ concurrency:
 
 env:
   EXE_NAME: MTB-Expiros-In-Exe-Cleaner.exe
+  RESTORE_EXE_NAME: MTB-Expiros-Restore-From-Report.exe
 
 jobs:
   build:
@@ -67,6 +68,27 @@ jobs:
           if ($before -ne $after) { throw 'Clean file was modified by the scanner' }
           python -m py_compile mtb_expiros_in_exe_cleaner.py
           Write-Host 'SMOKE TEST OK'
+
+      - name: Build restore EXE (Nuitka onefile)
+        shell: pwsh
+        run: |
+          python -m nuitka `
+            --standalone `
+            --onefile `
+            --zig `
+            --windows-console-mode=force `
+            --windows-icon-from-ico=assets/app.ico `
+            --windows-company-name=BINH `
+            --windows-product-name="MTB Expiros Restore From Report" `
+            --windows-file-version=${{ steps.ver.outputs.version }}.0 `
+            --windows-product-version=${{ steps.ver.outputs.version }}.0 `
+            --windows-file-description="MTB Expiros Restore From Report - restore original EXE from quarantine backup" `
+            --include-windows-runtime-dlls=no `
+            --assume-yes-for-downloads `
+            --output-filename="MTB-Expiros-Restore-From-Report.exe" `
+            --output-dir=build `
+            restore_from_report.py
+          if ($LASTEXITCODE -ne 0) { throw 'Nuitka restore build failed' }
 
       - name: Build EXE (Nuitka onefile)
         shell: pwsh
@@ -137,6 +159,40 @@ jobs:
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'da_khu=0') { throw 'Unexpected EXE smoke test summary' }
           Write-Host 'EXE SMOKE TEST OK'
 
+      - name: Verify restore EXE and smoke test
+        shell: pwsh
+        run: |
+          $exe = Join-Path (Join-Path (Get-Location) 'build') 'MTB-Expiros-Restore-From-Report.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
+          $f = Get-Item -LiteralPath $exe
+          Write-Host "restore size = $($f.Length) B"
+          Write-Host "restore sha256 = $((Get-FileHash $exe -Algorithm SHA256).Hash)"
+          $fs = [System.IO.File]::OpenRead($exe)
+          try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            $fs.Position = 0x3C
+            $peOff = $br.ReadInt32()
+            $fs.Position = $peOff + 0x5C
+            $sub = $br.ReadUInt16()
+            if ($sub -ne 3) { throw "Expected restore subsystem 3 (Console), got $sub" }
+          } finally { $fs.Dispose() }
+
+          $work = Join-Path $env:RUNNER_TEMP 'mtb-restore-exe-smoke'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $target = Join-Path $work 'orig.exe'
+          $backup = Join-Path $work 'orig.exe.infected'
+          [IO.File]::WriteAllBytes($target, [Text.Encoding]::ASCII.GetBytes('MODIFIED'))
+          [IO.File]::WriteAllBytes($backup, [Text.Encoding]::ASCII.GetBytes('ORIGINAL'))
+          $backupSha = (Get-FileHash $backup -Algorithm SHA256).Hash
+          $report = Join-Path $work 'rescue_report_test.txt'
+          Set-Content -Path $report -Encoding UTF8 -Value "[THANH CONG] $target | co_the_chay=CO | ly_do=test | variant=x | quarantine=$backup | sha_sau=00"
+          $out = & $exe $report 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch 'khoi_phuc=1') { throw 'Unexpected restore smoke test summary' }
+          $afterSha = (Get-FileHash $target -Algorithm SHA256).Hash
+          if ($afterSha -ne $backupSha) { throw 'Restore smoke test did not restore backup bytes' }
+          Write-Host 'RESTORE EXE SMOKE TEST OK'
+
       - name: Delete old release for the same version
         shell: pwsh
         env:
@@ -155,15 +211,18 @@ jobs:
           name: "MTB Expiros In-EXE Cleaner v${{ steps.ver.outputs.version }}"
           make_latest: true
           fail_on_unmatched_files: true
-          files: build/MTB-Expiros-In-Exe-Cleaner.exe
+          files: |
+            build/MTB-Expiros-In-Exe-Cleaner.exe
+            build/MTB-Expiros-Restore-From-Report.exe
           body: |
             ## MTB Expiros In-EXE Cleaner v${{ steps.ver.outputs.version }}
 
-            Download: **`MTB-Expiros-In-Exe-Cleaner.exe`** — run directly, no Python installation needed.
+            Downloads: **`MTB-Expiros-In-Exe-Cleaner.exe`** (cleaner) and **`MTB-Expiros-Restore-From-Report.exe`** (restore from quarantine backup) - run directly, no Python installation needed.
 
             Latest link:
             ```
             https://github.com/${{ github.repository }}/releases/latest/download/MTB-Expiros-In-Exe-Cleaner.exe
+            https://github.com/${{ github.repository }}/releases/latest/download/MTB-Expiros-Restore-From-Report.exe
             ```
 
             ### Usage
@@ -181,6 +240,16 @@ jobs:
             - Infected originals are copied by default to `MTB_Quarantine` on the first non-C drive with `.infected` extension; duplicate names get `.1`, `.2`, etc. Falls back to `C:\MTB_Quarantine` with a warning if no other drive exists.
             - Failed/unreadable files are left untouched.
             - No VirusTotal API calls.
+
+            ### Restore from quarantine log
+            ```powershell
+            # Restore original files from quarantine=... entries in a rescue_report_*.txt
+            .\MTB-Expiros-Restore-From-Report.exe "E:\MTB_Quarantine\rescue_report_20261216_225223.txt"
+            ```
+
+            - Reads `rescue_report_*.txt`, copies each `quarantine=...` backup back to the original path.
+            - Skips files whose SHA-256 already matches the backup; verifies SHA-256 after writing.
+            - With no argument, picks the newest report in `E:\MTB_Quarantine`, `D:\MTB_Quarantine`, then `C:\MTB_Quarantine`.
 
             ### Build
             - commit `${{ github.sha }}`

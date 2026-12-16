@@ -10,10 +10,11 @@ Download the latest release:
 
 **[MTB-Expiros-In-Exe-Cleaner.exe](../../releases/latest)**
 
-Direct latest link:
+Direct latest links:
 
 ```
 https://github.com/tranthanhbinh2603/mtb-expiros-in-exe-cleaner/releases/latest/download/MTB-Expiros-In-Exe-Cleaner.exe
+https://github.com/tranthanhbinh2603/mtb-expiros-in-exe-cleaner/releases/latest/download/MTB-Expiros-Restore-From-Report.exe
 ```
 
 ## Usage
@@ -34,6 +35,35 @@ From source:
 ```powershell
 uv sync
 uv run python mtb_expiros_in_exe_cleaner.py "D:\Downloads"
+```
+
+## Restore original files from quarantine report
+
+`MTB-Expiros-Restore-From-Report.exe` reads `rescue_report_*.txt` and copies every
+`quarantine=...` backup (`.infected`) back to the original path recorded in the log.
+
+```powershell
+# Restore using a specific report
+.\MTB-Expiros-Restore-From-Report.exe "E:\MTB_Quarantine\rescue_report_20261216_225223.txt"
+
+# Restore using the newest report in a folder
+.\MTB-Expiros-Restore-From-Report.exe "E:\MTB_Quarantine"
+
+# No argument: newest report in E:\MTB_Quarantine, D:\MTB_Quarantine, then C:\MTB_Quarantine
+.\MTB-Expiros-Restore-From-Report.exe
+```
+
+- Skips files whose SHA-256 already matches the backup (does not rewrite them).
+- Writes atomically and verifies SHA-256 after writing.
+- Prints `[KHOI PHUC OK]`, `[BO QUA]`, `[LOI]` per file plus a summary
+  `[=] XONG ...: tong=... khoi_phuc=... bo_qua=... loi=...`.
+- Exit code is `0` when every entry succeeded or was skipped, `1` when an error remains.
+- Run as Administrator if protected files still report `Permission denied`.
+
+From source:
+
+```powershell
+uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_225223.txt"
 ```
 
 ## What it does
@@ -60,6 +90,7 @@ If another security product locks an infected file, the tool reports the read er
 | File | Purpose |
 |---|---|
 | `mtb_expiros_in_exe_cleaner.py` | Single-file detector and in-place cleaner |
+| `restore_from_report.py` | Restores original files from `rescue_report_*.txt` + quarantine backups |
 | `verify_python.py` | Verification framework copied from the SOLIDWORKS project |
 | `.github/workflows/release.yml` | Builds the EXE with Nuitka and publishes a GitHub Release |
 | `assets/app.ico` | Application icon |
@@ -77,8 +108,8 @@ Push to `main` runs the release workflow:
 
 1. Reads `APP_VERSION` from `mtb_expiros_in_exe_cleaner.py`.
 2. Runs a smoke test on source using a temporary folder with a clean file.
-3. Builds `MTB-Expiros-In-Exe-Cleaner.exe` with Nuitka onefile + Zig.
-4. Checks EXE version metadata and PE subsystem.
-5. Replaces the release for the current version and marks it as Latest.
+3. Builds `MTB-Expiros-Restore-From-Report.exe` and `MTB-Expiros-In-Exe-Cleaner.exe` with Nuitka onefile + Zig.
+4. Checks EXE version metadata, PE subsystem and runs smoke tests for both EXEs.
+5. Replaces the release for the current version, uploads both EXEs and marks it as Latest.
 
 To publish a new version, update `APP_VERSION` in `mtb_expiros_in_exe_cleaner.py` and push to `main`.
