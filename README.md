@@ -38,12 +38,16 @@ uv run python mtb_expiros_in_exe_cleaner.py "D:\Downloads"
 
 ## What it does
 
-- Detects the MTB/Expiros encrypted body across the known variants.
+- Copies every infected original to `MTB_Quarantine` on the first available non-C drive
+  (for example `D:\MTB_Quarantine`), using `.infected` extension so security tools do not
+  scan/block it. Duplicate names become `name.exe.1.infected`, `name.exe.2.infected`, etc.
+  If no non-C drive exists, it warns and falls back to `C:\MTB_Quarantine`.
+- Detects the MTB/Expiros encrypted body across the known variants and structural fallback.
 - Removes the loader, hook code and encrypted body.
 - Restores the last section name, flags, sizes, `SizeOfImage`, certificate directory and checksum.
 - Cuts the injected payload region and restores the original overlay alignment.
 - Writes the cleaned file atomically, then re-runs detection and verifies the written bytes.
-- Does not create backups; failed or unreadable files are left untouched and reported.
+- Does not create a second backup in the source folder; failed, unreadable, or quarantine-copy-failed files are left untouched and reported.
 - Skips `.infected`, `.nhiem`, `.khu_tmp` and known backup suffixes.
 
 Run from an elevated PowerShell window when scanning protected locations such as `Program Files`.

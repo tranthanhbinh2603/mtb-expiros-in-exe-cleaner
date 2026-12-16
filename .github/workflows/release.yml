@@ -178,7 +178,8 @@ jobs:
             - Removes MTB/Expiros loader, encrypted body, hooks and injected section region.
             - Restores section metadata, PE checksum, overlay alignment and certificate directory.
             - Verifies every cleaned file with the built-in detector before replacing it.
-            - No backup is created; failed/unreadable files are left untouched.
+            - Infected originals are copied by default to `MTB_Quarantine` on the first non-C drive with `.infected` extension; duplicate names get `.1`, `.2`, etc. Falls back to `C:\MTB_Quarantine` with a warning if no other drive exists.
+            - Failed/unreadable files are left untouched.
             - No VirusTotal API calls.
 
             ### Build

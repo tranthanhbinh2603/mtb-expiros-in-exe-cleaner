@@ -1003,6 +1003,56 @@ def is_reparse_point(path):
         return True
 
 
+def pick_quarantine_dir() -> tuple[str, bool]:
+    k32 = ctypes.windll.kernel32
+    mask = k32.GetLogicalDrives()
+    for i in range(26):
+        if not mask & (1 << i):
+            continue
+        letter = chr(ord("A") + i)
+        if letter.upper() == "C":
+            continue
+        root = "%s:\\" % letter
+        try:
+            if k32.GetDriveTypeW(root) not in (2, 3):
+                continue
+            if not os.path.exists(root):
+                continue
+            qdir = os.path.join(root, "MTB_Quarantine")
+            os.makedirs(qdir, exist_ok=True)
+            probe = os.path.join(qdir, ".write_test")
+            with open(probe, "wb") as f:
+                f.write(b"x")
+            try:
+                os.remove(probe)
+            except OSError:
+                pass
+            return qdir, True
+        except Exception:
+            continue
+    qdir = "C:\\MTB_Quarantine"
+    try:
+        os.makedirs(qdir, exist_ok=True)
+    except Exception:
+        pass
+    return qdir, False
+
+
+def save_quarantine(qdir: str, src_path: str, data: bytes) -> str:
+    base = os.path.basename(src_path)
+    n = 0
+    while True:
+        suffix = ".infected" if n == 0 else ".%d.infected" % n
+        cand = os.path.join(qdir, base + suffix)
+        if not os.path.exists(cand):
+            with open(cand, "xb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            return cand
+        n += 1
+
+
 def iter_files(roots, exts):
     seen = set()
     for root in roots:
@@ -1094,6 +1144,14 @@ def main():
         print("[!] Khong tim thay o dia nao de quet.", file=sys.stderr)
         return 2
     max_bytes = MAX_FILE_MB * 1024 * 1024
+    quarantine_dir, outside_c = pick_quarantine_dir()
+    if outside_c:
+        print("[i] Copy file nhiem ra: %s" % quarantine_dir)
+    else:
+        print(
+            "[!] Khong tim thay o ngoai C; dung tam thu muc: %s" % quarantine_dir,
+            flush=True,
+        )
     print("[i] Quet: %s" % ", ".join(roots))
     print(
         "[i] Duoi file: %s | khong backup, ghi de truc tiep file nhiem"
@@ -1151,6 +1209,16 @@ def main():
             ),
             flush=True,
         )
+        try:
+            qpath = save_quarantine(quarantine_dir, p, data)
+            print("[i] Da copy file nhiem -> %s" % qpath, flush=True)
+        except Exception as e:
+            n_err += 1
+            print(
+                "[!] LOI COPY FILE NHIEM: %s (%s) - khong sua file" % (p, e),
+                flush=True,
+            )
+            continue
         try:
             clean, _info = khu_file_bytes(data)
             if phan_tich(clean).get("verdict") != "clean":
