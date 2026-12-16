@@ -63,7 +63,7 @@ jobs:
           $out = & python mtb_expiros_in_exe_cleaner.py $work 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "Smoke test failed with exit code $LASTEXITCODE" }
-          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'da_khu=0') { throw 'Unexpected smoke test summary' }
+          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected smoke test summary' }
           $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
           if ($before -ne $after) { throw 'Clean file was modified by the scanner' }
           python -m py_compile mtb_expiros_in_exe_cleaner.py
@@ -156,7 +156,7 @@ jobs:
           $out = & $exe $work 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE smoke test failed with exit code $LASTEXITCODE" }
-          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'da_khu=0') { throw 'Unexpected EXE smoke test summary' }
+          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected EXE smoke test summary' }
           Write-Host 'EXE SMOKE TEST OK'
 
       - name: Verify restore EXE and smoke test
