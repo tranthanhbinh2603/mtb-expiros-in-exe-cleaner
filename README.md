@@ -1,4 +1,4 @@
-# MTB Expiros Cleaner
+# MTB Expiros In-EXE Cleaner
 
 Single-file Windows tool that scans `.exe`, `.dll`, `.scr`, `.ocx`, `.cpl` files and removes the
 MTB/Expiros PE infector in place. It does not execute scanned files and does not use the
@@ -8,12 +8,12 @@ VirusTotal API.
 
 Download the latest release:
 
-**[MTB-Expiros-Cleaner.exe](../../releases/latest)**
+**[MTB-Expiros-In-Exe-Cleaner.exe](../../releases/latest)**
 
 Direct latest link:
 
 ```
-https://github.com/tranthanhbinh2603/mtb-expiros-cleaner/releases/latest/download/MTB-Expiros-Cleaner.exe
+https://github.com/tranthanhbinh2603/mtb-expiros-in-exe-cleaner/releases/latest/download/MTB-Expiros-In-Exe-Cleaner.exe
 ```
 
 ## Usage
@@ -23,17 +23,17 @@ all fixed and removable drives.
 
 ```powershell
 # Scan one folder and clean infected files in place
-.\MTB-Expiros-Cleaner.exe "D:\Downloads"
+.\MTB-Expiros-In-Exe-Cleaner.exe "D:\Downloads"
 
 # Scan all fixed/removable drives
-.\MTB-Expiros-Cleaner.exe
+.\MTB-Expiros-In-Exe-Cleaner.exe
 ```
 
 From source:
 
 ```powershell
 uv sync
-uv run python mtb_expiros_cleaner.py "D:\Downloads"
+uv run python mtb_expiros_in_exe_cleaner.py "D:\Downloads"
 ```
 
 ## What it does
@@ -53,7 +53,7 @@ If another security product locks an infected file, the tool reports the read er
 
 | File | Purpose |
 |---|---|
-| `mtb_expiros_cleaner.py` | Single-file detector and in-place cleaner |
+| `mtb_expiros_in_exe_cleaner.py` | Single-file detector and in-place cleaner |
 | `verify_python.py` | Verification framework copied from the SOLIDWORKS project |
 | `.github/workflows/release.yml` | Builds the EXE with Nuitka and publishes a GitHub Release |
 | `assets/app.ico` | Application icon |
@@ -69,10 +69,10 @@ uv run python verify_python.py
 
 Push to `main` runs the release workflow:
 
-1. Reads `APP_VERSION` from `mtb_expiros_cleaner.py`.
+1. Reads `APP_VERSION` from `mtb_expiros_in_exe_cleaner.py`.
 2. Runs a smoke test on source using a temporary folder with a clean file.
-3. Builds `MTB-Expiros-Cleaner.exe` with Nuitka onefile + Zig.
+3. Builds `MTB-Expiros-In-Exe-Cleaner.exe` with Nuitka onefile + Zig.
 4. Checks EXE version metadata and PE subsystem.
 5. Replaces the release for the current version and marks it as Latest.
 
-To publish a new version, update `APP_VERSION` in `mtb_expiros_cleaner.py` and push to `main`.
+To publish a new version, update `APP_VERSION` in `mtb_expiros_in_exe_cleaner.py` and push to `main`.

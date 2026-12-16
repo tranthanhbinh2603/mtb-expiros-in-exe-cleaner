@@ -126,7 +126,7 @@ wheels = [
 ]
 
 [[package]]
-name = "mtb-expiros-cleaner"
+name = "mtb-expiros-in-exe-cleaner"
 version = "1.0.0"
 source = { virtual = "." }
 dependencies = [

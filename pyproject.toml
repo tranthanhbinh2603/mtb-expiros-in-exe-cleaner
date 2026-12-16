@@ -1,5 +1,5 @@
 [project]
-name = "mtb-expiros-cleaner"
+name = "mtb-expiros-in-exe-cleaner"
 version = "1.0.0"
 description = "Scan folders or drives and remove MTB/Expiros PE infector in place"
 requires-python = ">=3.14,<3.15"
