@@ -71,6 +71,8 @@ jobs:
       - name: Build EXE (Nuitka onefile)
         shell: pwsh
         run: |
+          $capdll = (& python -c "import capstone, os; print(os.path.join(os.path.dirname(capstone.__file__), 'lib', 'capstone.dll'))").Trim()
+          if (-not (Test-Path -LiteralPath $capdll)) { throw "Missing capstone DLL: $capdll" }
           python -m nuitka `
             --standalone `
             --onefile `
@@ -83,9 +85,10 @@ jobs:
             --windows-product-version=${{ steps.ver.outputs.version }}.0 `
             --windows-file-description="MTB Expiros In-EXE Cleaner - PE malware remover" `
             --include-package=capstone `
+            "--include-data-files=$capdll=capstone/lib/capstone.dll" `
             --include-windows-runtime-dlls=no `
             --assume-yes-for-downloads `
-            --output-filename="${{ env.EXE_NAME }}" `
+            --output-filename="MTB-Expiros-In-Exe-Cleaner.exe" `
             --output-dir=build `
             mtb_expiros_in_exe_cleaner.py
           if ($LASTEXITCODE -ne 0) { throw 'Nuitka build failed' }
@@ -93,7 +96,7 @@ jobs:
       - name: Verify EXE
         shell: pwsh
         run: |
-          $exe = Join-Path (Join-Path (Get-Location) 'build') $env.EXE_NAME
+          $exe = Join-Path (Join-Path (Get-Location) 'build') 'MTB-Expiros-In-Exe-Cleaner.exe'
           Write-Host "exe path = $exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
           Get-ChildItem -Force -LiteralPath (Split-Path -Parent $exe) |
@@ -127,7 +130,7 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke'
           New-Item -ItemType Directory -Force -Path $work | Out-Null
           [IO.File]::WriteAllBytes((Join-Path $work 'clean.exe'), [byte[]](0x4D, 0x5A, 0x90, 0x00))
-          $exe = Join-Path 'build' $env.EXE_NAME
+          $exe = Join-Path 'build' 'MTB-Expiros-In-Exe-Cleaner.exe'
           $out = & $exe $work 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE smoke test failed with exit code $LASTEXITCODE" }
@@ -152,7 +155,7 @@ jobs:
           name: "MTB Expiros In-EXE Cleaner v${{ steps.ver.outputs.version }}"
           make_latest: true
           fail_on_unmatched_files: true
-          files: build/${{ env.EXE_NAME }}
+          files: build/MTB-Expiros-In-Exe-Cleaner.exe
           body: |
             ## MTB Expiros In-EXE Cleaner v${{ steps.ver.outputs.version }}
 

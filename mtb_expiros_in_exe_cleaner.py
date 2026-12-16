@@ -285,6 +285,59 @@ def _verify_candidate(data, hit, kind):
     }
 
 
+def _structural_detect(data, pe):
+    secs = pe["sections"]
+    if not secs:
+        return None
+    sec = secs[-1]
+    suspicious = (
+        sec["name"].startswith("UPX1") or (sec["chars"] & 0xE0000000) == 0xE0000000
+    )
+    if not suspicious:
+        return None
+    sec_raw = sec["raw"]
+    inf_end = sec_raw + sec["rsize"]
+    if inf_end > len(data) or sec["rsize"] < 0x10000:
+        return None
+    try:
+        pv = PEView(data)
+        found = find_loader_entry(pv)
+    except Exception:
+        return None
+    if not found:
+        return None
+    opt = pe["lfanew"] + 24
+    file_align = u32(data, opt + 36) or 0x200
+    if file_align < 0x200 or file_align > 0x10000 or file_align & (file_align - 1):
+        return None
+    start = sec_raw
+    rem = start % file_align
+    if rem:
+        start += file_align - rem
+    off = start
+    body: int | None = None
+    while off + file_align + 0x1000 <= inf_end:
+        head = data[off : off + 0x80]
+        if (
+            sum(1 for b in head if b) >= 48
+            and data[off + 0x80 : off + file_align] == b"\0" * (file_align - 0x80)
+            and sum(1 for b in data[off + file_align : off + file_align + 0x1000] if b)
+            >= 2048
+        ):
+            body = off + file_align
+            break
+        off += file_align
+    if body is None:
+        return None
+    return {
+        "body_file_off": body,
+        "inf_end": inf_end,
+        "loader_start": found["loader_start"],
+        "hook_site": found["hook_site"],
+        "hook_kind": found["hook_kind"],
+    }
+
+
 def phan_tich(data):
     res: dict[str, Any] = {"verdict": "clean", "error": None}
     if len(data) < 256 or data[:2] != b"MZ":
@@ -311,6 +364,23 @@ def phan_tich(data):
         if len(hits) > 64:
             break
     if not hits:
+        try:
+            struct_found = _structural_detect(data, pe)
+        except Exception:
+            struct_found = None
+        if struct_found:
+            body = struct_found["body_file_off"]
+            res.update(
+                {
+                    "verdict": "infected",
+                    "error": None,
+                    "variant": "structural-unknown",
+                    "variant_key": "struct",
+                    "body_file_off": hex(body),
+                    "body_len": hex(struct_found["inf_end"] - body),
+                    "body_enc_len": hex(struct_found["inf_end"] - body),
+                }
+            )
         return res
     res["verdict"] = "suspect"
     errors = []
@@ -1015,6 +1085,9 @@ def main():
             "Dung: python %s [folder_hoac_file]" % os.path.basename(sys.argv[0]),
             file=sys.stderr,
         )
+        return 2
+    if argv and not os.path.exists(argv[0]):
+        print("[!] Duong dan khong ton tai: %s" % argv[0], file=sys.stderr)
         return 2
     roots = [argv[0]] if argv else list_all_drives()
     if not roots:
