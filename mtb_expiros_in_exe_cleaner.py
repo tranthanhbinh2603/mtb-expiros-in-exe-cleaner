@@ -1169,14 +1169,7 @@ def main():
         print("[!] Khong tim thay o dia nao de quet.", file=sys.stderr)
         return 2
     max_bytes = MAX_FILE_MB * 1024 * 1024
-    quarantine_dir, outside_c = pick_quarantine_dir()
-    if outside_c:
-        print("[i] Copy file nhiem ra: %s" % quarantine_dir)
-    else:
-        print(
-            "[!] Khong tim thay o ngoai C; dung tam thu muc: %s" % quarantine_dir,
-            flush=True,
-        )
+    quarantine_dir = pick_quarantine_dir()[0]
     report_path = os.path.join(
         quarantine_dir, "rescue_report_%s.txt" % time.strftime("%Y%m%d_%H%M%S")
     )
@@ -1187,7 +1180,6 @@ def main():
             rf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
     except Exception as e:
         print("[!] Khong tao duoc bao cao txt: %s" % e, file=sys.stderr, flush=True)
-    print("[i] Bao cao txt: %s" % report_path)
 
     def report_line(msg: str) -> None:
         print(msg, flush=True)
@@ -1197,23 +1189,11 @@ def main():
         except Exception as e:
             print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
 
-    print("[i] Quet: %s" % ", ".join(roots))
-    print(
-        "[i] Duoi file: %s | khong backup, ghi de truc tiep file nhiem"
-        % ",".join(DEFAULT_EXTS),
-        flush=True,
-    )
     n_seen = n_read = n_inf = n_clean = n_suspect = n_skip_big = n_err = 0
     n_run_ok = n_run_no = 0
     t0 = time.time()
     for p in iter_files(roots, DEFAULT_EXTS):
         n_seen += 1
-        if n_seen % 1000 == 0:
-            print(
-                "[i] da gap %d file, doc %d, nhiem %d, da khu %d, loi %d (%.0fs)"
-                % (n_seen, n_read, n_inf, n_clean, n_err, time.time() - t0),
-                flush=True,
-            )
         try:
             size = os.path.getsize(p)
         except OSError as e:

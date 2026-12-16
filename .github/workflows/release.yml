@@ -77,7 +77,7 @@ jobs:
             --standalone `
             --onefile `
             --zig `
-            --windows-console-mode=attach `
+            --windows-console-mode=force `
             --windows-icon-from-ico=assets/app.ico `
             --windows-company-name=BINH `
             --windows-product-name="MTB Expiros In-EXE Cleaner" `
@@ -112,7 +112,7 @@ jobs:
           if ($vi.FileVersion -notlike "${{ steps.ver.outputs.version }}*") {
             throw 'FileVersion does not match APP_VERSION'
           }
-          # --windows-console-mode=attach must produce a Windows GUI subsystem EXE.
+          # --windows-console-mode=force must produce a Console subsystem EXE.
           $fs = [System.IO.File]::OpenRead($exe)
           try {
             $br = New-Object System.IO.BinaryReader($fs)
@@ -121,7 +121,7 @@ jobs:
             $fs.Position = $peOff + 0x5C
             $sub = $br.ReadUInt16()
             Write-Host "subsystem = $sub"
-            if ($sub -ne 2) { throw "Expected subsystem 2 (GUI), got $sub" }
+            if ($sub -ne 3) { throw "Expected subsystem 3 (Console), got $sub" }
           } finally { $fs.Dispose() }
 
       - name: Smoke test built EXE
