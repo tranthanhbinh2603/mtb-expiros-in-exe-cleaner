@@ -1,0 +1,19 @@
+[project]
+name = "mtb-expiros-cleaner"
+version = "1.0.0"
+description = "Scan folders or drives and remove MTB/Expiros PE infector in place"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "capstone>=5.0.9",
+]
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "pyright",
+    "mypy",
+]
+
+[tool.uv]
+package = false
+python-preference = "only-managed"

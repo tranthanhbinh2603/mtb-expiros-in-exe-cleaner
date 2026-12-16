@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build outputs
+build/
+dist/
+*.exe
+*.onefile-build/
+*.dist/
+*.build/
+*.pdb
+nuitka-crash-report.xml
+
+# Malware samples / local test data: never commit
+*.infected
+*.nhiem
+*.b64
+*.b64.part*
+samples/
+test_infected_40/
+*.log
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+!assets/app.ico

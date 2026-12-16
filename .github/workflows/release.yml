@@ -1,0 +1,180 @@
+name: Build EXE and publish release
+
+# Every push to main builds the EXE and refreshes the release for the current
+# APP_VERSION in mtb_expiros_cleaner.py (marked as Latest).
+#
+# Latest download:
+#   https://github.com/<owner>/<repo>/releases/latest/download/MTB-Expiros-Cleaner.exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXE_NAME: MTB-Expiros-Cleaner.exe
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Python 3.14
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Read APP_VERSION from source
+        id: ver
+        shell: pwsh
+        run: |
+          $m = Select-String -Path mtb_expiros_cleaner.py -Pattern '^APP_VERSION\s*=\s*"([^"]+)"'
+          if (-not $m) { throw 'Cannot find APP_VERSION in mtb_expiros_cleaner.py' }
+          $v = $m.Matches[0].Groups[1].Value
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid APP_VERSION: $v" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "APP_VERSION = $v"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "capstone>=5.0.9" "nuitka>=4.0" zstandard
+
+      - name: Smoke test source
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          # Minimal non-PE file with .exe extension: scanner must accept it and leave it untouched.
+          [IO.File]::WriteAllBytes((Join-Path $work 'clean.exe'), [byte[]](0x4D, 0x5A, 0x90, 0x00))
+          $before = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
+          $out = & python mtb_expiros_cleaner.py $work 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "Smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'da_khu=0') { throw 'Unexpected smoke test summary' }
+          $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
+          if ($before -ne $after) { throw 'Clean file was modified by the scanner' }
+          python -m py_compile mtb_expiros_cleaner.py
+          Write-Host 'SMOKE TEST OK'
+
+      - name: Build EXE (Nuitka onefile)
+        shell: pwsh
+        run: |
+          python -m nuitka `
+            --standalone `
+            --onefile `
+            --zig `
+            --windows-console-mode=attach `
+            --windows-icon-from-ico=assets/app.ico `
+            --windows-company-name=BINH `
+            --windows-product-name="MTB Expiros Cleaner" `
+            --windows-file-version=${{ steps.ver.outputs.version }}.0 `
+            --windows-product-version=${{ steps.ver.outputs.version }}.0 `
+            --windows-file-description="MTB Expiros Cleaner - PE malware remover" `
+            --include-package=capstone `
+            --include-windows-runtime-dlls=no `
+            --assume-yes-for-downloads `
+            --output-filename="${{ env.EXE_NAME }}" `
+            --output-dir=build `
+            mtb_expiros_cleaner.py
+          if ($LASTEXITCODE -ne 0) { throw 'Nuitka build failed' }
+
+      - name: Verify EXE
+        shell: pwsh
+        run: |
+          $exe = Join-Path 'build' $env.EXE_NAME
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $f = Get-Item $exe
+          if ($f.Length -lt 5MB) { throw "EXE too small: $($f.Length) B" }
+          $vi = $f.VersionInfo
+          Write-Host "size    = $($f.Length) B"
+          Write-Host "version = $($vi.FileVersion)"
+          Write-Host "sha256  = $((Get-FileHash $exe -Algorithm SHA256).Hash)"
+          if ($vi.FileVersion -notlike "${{ steps.ver.outputs.version }}*") {
+            throw 'FileVersion does not match APP_VERSION'
+          }
+          # --windows-console-mode=attach must produce a Windows GUI subsystem EXE.
+          $fs = [System.IO.File]::OpenRead($exe)
+          try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            $fs.Position = 0x3C
+            $peOff = $br.ReadInt32()
+            $fs.Position = $peOff + 0x5C
+            $sub = $br.ReadUInt16()
+            Write-Host "subsystem = $sub"
+            if ($sub -ne 2) { throw "Expected subsystem 2 (GUI), got $sub" }
+          } finally { $fs.Dispose() }
+
+      - name: Smoke test built EXE
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          [IO.File]::WriteAllBytes((Join-Path $work 'clean.exe'), [byte[]](0x4D, 0x5A, 0x90, 0x00))
+          $exe = Join-Path 'build' $env.EXE_NAME
+          $out = & $exe $work 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "EXE smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'da_khu=0') { throw 'Unexpected EXE smoke test summary' }
+          Write-Host 'EXE SMOKE TEST OK'
+
+      - name: Delete old release for the same version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v${{ steps.ver.outputs.version }}"
+          gh release delete $tag --yes --cleanup-tag 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Deleted old release/tag: $tag" }
+          else { Write-Host "No existing release for $tag" }
+          exit 0
+
+      - name: Create Latest release and upload EXE
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: "MTB Expiros Cleaner v${{ steps.ver.outputs.version }}"
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: build/${{ env.EXE_NAME }}
+          body: |
+            ## MTB Expiros Cleaner v${{ steps.ver.outputs.version }}
+
+            Download: **`MTB-Expiros-Cleaner.exe`** — run directly, no Python installation needed.
+
+            Latest link:
+            ```
+            https://github.com/${{ github.repository }}/releases/latest/download/MTB-Expiros-Cleaner.exe
+            ```
+
+            ### Usage
+            ```powershell
+            # Scan one folder (or file) and clean infected files in place
+            .\MTB-Expiros-Cleaner.exe "D:\Downloads"
+
+            # Scan all fixed/removable drives
+            .\MTB-Expiros-Cleaner.exe
+            ```
+
+            - Removes MTB/Expiros loader, encrypted body, hooks and injected section region.
+            - Restores section metadata, PE checksum, overlay alignment and certificate directory.
+            - Verifies every cleaned file with the built-in detector before replacing it.
+            - No backup is created; failed/unreadable files are left untouched.
+            - No VirusTotal API calls.
+
+            ### Build
+            - commit `${{ github.sha }}`
+            - Python 3.14 + Nuitka onefile + Zig, Windows x64
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
