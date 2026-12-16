@@ -290,8 +290,13 @@ def _structural_detect(data, pe):
     if not secs:
         return None
     sec = secs[-1]
+    opt = pe["lfanew"] + 24
+    sec_align = u32(data, opt + 32) or 0x1000
+    expected_soi = _align_up(sec["va"] + max(sec["vsize"], 1), sec_align)
     suspicious = (
-        sec["name"].startswith("UPX1") or (sec["chars"] & 0xE0000000) == 0xE0000000
+        sec["name"].startswith("UPX1")
+        or (sec["chars"] & 0xE0000000) == 0xE0000000
+        or u32(data, opt + 56) != expected_soi
     )
     if not suspicious:
         return None
@@ -794,6 +799,14 @@ def _restore_section_and_cut(out, pe, r, info):
             orig_name = b".rsrc\x00\x00\x00"
     else:
         orig_name = cur_name
+        if cur_name.startswith(b".rsrc"):
+            is64_dir = struct.unpack_from("<H", out, opt)[0] == 0x20B
+            dd_dir = opt + (112 if is64_dir else 96)
+            rel_rva, _rel_sz = struct.unpack_from("<II", out, dd_dir + 5 * 8)
+            if rel_rva and sec["va"] <= rel_rva < sec["va"] + max(
+                sec["vsize"], old_raw
+            ):
+                orig_name = b".reloc\x00\x00"
     out[sh : sh + 8] = orig_name
     out[sh + 8 : sh + 12] = struct.pack("<I", old_raw)
     out[sh + 16 : sh + 20] = struct.pack("<I", old_raw)
@@ -1127,6 +1140,18 @@ def reconfigure_output() -> None:
                 pass
 
 
+def _classify_rescue(info: dict[str, Any]) -> tuple[str, str]:
+    overlay = int(info.get("overlay_con_lai") or 0)
+    removed = int(info.get("cat_bo_byte") or 0)
+    if overlay == 0:
+        return "CO", "da khu thanh cong, khong co overlay bi ghi de"
+    return (
+        "KHONG",
+        "da khu cau truc virus nhung overlay bi ghi de %d byte (con lai %d byte), khong the khoi phuc tu file nhiem"
+        % (removed, overlay),
+    )
+
+
 def main():
     reconfigure_output()
     argv = sys.argv[1:]
@@ -1152,6 +1177,26 @@ def main():
             "[!] Khong tim thay o ngoai C; dung tam thu muc: %s" % quarantine_dir,
             flush=True,
         )
+    report_path = os.path.join(
+        quarantine_dir, "rescue_report_%s.txt" % time.strftime("%Y%m%d_%H%M%S")
+    )
+    try:
+        with open(report_path, "w", encoding="utf-8") as rf:
+            rf.write("MTB/Expiros rescue report\n")
+            rf.write("Thoi gian: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            rf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
+    except Exception as e:
+        print("[!] Khong tao duoc bao cao txt: %s" % e, file=sys.stderr, flush=True)
+    print("[i] Bao cao txt: %s" % report_path)
+
+    def report_line(msg: str) -> None:
+        print(msg, flush=True)
+        try:
+            with open(report_path, "a", encoding="utf-8") as rf:
+                rf.write(msg + "\n")
+        except Exception as e:
+            print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
+
     print("[i] Quet: %s" % ", ".join(roots))
     print(
         "[i] Duoi file: %s | khong backup, ghi de truc tiep file nhiem"
@@ -1198,29 +1243,17 @@ def main():
             continue
         n_inf += 1
         sha = sha256(data)
-        print(
-            "[+] INFECTED: %s | variant=%s body=%s len=%s sha=%s"
-            % (
-                p,
-                r.get("variant"),
-                r.get("body_file_off"),
-                r.get("body_len"),
-                sha[:16],
-            ),
-            flush=True,
-        )
         try:
             qpath = save_quarantine(quarantine_dir, p, data)
-            print("[i] Da copy file nhiem -> %s" % qpath, flush=True)
         except Exception as e:
             n_err += 1
-            print(
-                "[!] LOI COPY FILE NHIEM: %s (%s) - khong sua file" % (p, e),
-                flush=True,
+            report_line(
+                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=khong copy duoc file nhiem vao quarantine: %s | variant=%s | sha_truoc=%s"
+                % (p, e, r.get("variant"), sha)
             )
             continue
         try:
-            clean, _info = khu_file_bytes(data)
+            clean, info = khu_file_bytes(data)
             if phan_tich(clean).get("verdict") != "clean":
                 raise ValueError("ket qua khu khong sach")
             expected_sha = sha256(clean)
@@ -1232,14 +1265,26 @@ def main():
             if sha256(after) != expected_sha:
                 raise ValueError("byte sau khi ghi khong khop")
             n_clean += 1
-            print(
-                "[=] DA KHU: %s -> sha=%s size=%d" % (p, expected_sha[:16], len(clean)),
-                flush=True,
+            co_the_chay, ly_do = _classify_rescue(info)
+            report_line(
+                "[THANH CONG] %s | co_the_chay=%s | ly_do=%s | variant=%s | quarantine=%s | sha_sau=%s | size_sau=%d"
+                % (
+                    p,
+                    co_the_chay,
+                    ly_do,
+                    r.get("variant"),
+                    qpath,
+                    expected_sha,
+                    len(clean),
+                )
             )
         except Exception as e:
             n_err += 1
-            print("[!] LOI KHU: %s (%s)" % (p, e), flush=True)
-    print(
+            report_line(
+                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s"
+                % (p, e, r.get("variant"), qpath, sha)
+            )
+    report_line(
         "\n[=] XONG sau %.1fs: gap=%d doc=%d nhiem=%d da_khu=%d suspect=%d bo_qua_lon=%d loi=%d"
         % (
             time.time() - t0,
@@ -1250,9 +1295,9 @@ def main():
             n_suspect,
             n_skip_big,
             n_err,
-        ),
-        flush=True,
+        )
     )
+    print("[i] Bao cao txt: %s" % report_path, flush=True)
     return 0 if n_err == 0 else 1
 
 
