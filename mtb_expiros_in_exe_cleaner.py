@@ -1204,6 +1204,7 @@ def main():
         flush=True,
     )
     n_seen = n_read = n_inf = n_clean = n_suspect = n_skip_big = n_err = 0
+    n_run_ok = n_run_no = 0
     t0 = time.time()
     for p in iter_files(roots, DEFAULT_EXTS):
         n_seen += 1
@@ -1266,6 +1267,10 @@ def main():
                 raise ValueError("byte sau khi ghi khong khop")
             n_clean += 1
             co_the_chay, ly_do = _classify_rescue(info)
+            if co_the_chay == "CO":
+                n_run_ok += 1
+            else:
+                n_run_no += 1
             report_line(
                 "[THANH CONG] %s | co_the_chay=%s | ly_do=%s | variant=%s | quarantine=%s | sha_sau=%s | size_sau=%d"
                 % (
@@ -1284,14 +1289,19 @@ def main():
                 "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s"
                 % (p, e, r.get("variant"), qpath, sha)
             )
+    n_saved = n_clean
+    n_failed = n_inf - n_clean
     report_line(
-        "\n[=] XONG sau %.1fs: gap=%d doc=%d nhiem=%d da_khu=%d suspect=%d bo_qua_lon=%d loi=%d"
+        "\n[=] XONG sau %.1fs: gap=%d doc=%d nhiem=%d thanh_cong=%d that_bai=%d co_the_chay_CO=%d co_the_chay_KHONG=%d suspect=%d bo_qua_lon=%d loi=%d"
         % (
             time.time() - t0,
             n_seen,
             n_read,
             n_inf,
-            n_clean,
+            n_saved,
+            n_failed,
+            n_run_ok,
+            n_run_no,
             n_suspect,
             n_skip_big,
             n_err,
