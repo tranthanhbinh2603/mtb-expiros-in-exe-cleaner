@@ -93,12 +93,17 @@ jobs:
       - name: Verify EXE
         shell: pwsh
         run: |
-          $exe = Join-Path 'build' $env.EXE_NAME
-          if (-not (Test-Path $exe)) { throw "Missing $exe" }
-          $f = Get-Item $exe
-          if ($f.Length -lt 5MB) { throw "EXE too small: $($f.Length) B" }
+          $exe = Join-Path (Join-Path (Get-Location) 'build') $env.EXE_NAME
+          Write-Host "exe path = $exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
+          Get-ChildItem -Force -LiteralPath (Split-Path -Parent $exe) |
+            Select-Object Name, Length, Mode | Format-Table | Out-String | Write-Host
+          $f = Get-Item -LiteralPath $exe
+          Write-Host "item type = $($f.GetType().FullName)"
+          $exeSize = [int64]$f.Length
+          if ($exeSize -lt 5MB) { throw "EXE too small: $exeSize B" }
           $vi = $f.VersionInfo
-          Write-Host "size    = $($f.Length) B"
+          Write-Host "size    = $exeSize B"
           Write-Host "version = $($vi.FileVersion)"
           Write-Host "sha256  = $((Get-FileHash $exe -Algorithm SHA256).Hash)"
           if ($vi.FileVersion -notlike "${{ steps.ver.outputs.version }}*") {
