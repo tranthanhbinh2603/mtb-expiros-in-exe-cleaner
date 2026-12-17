@@ -35,21 +35,33 @@ or stop its service first.
 # Scan all fixed/removable drives
 .\MTB-Expiros-In-Exe-Cleaner.exe
 
-# Extract-only mode: copy infected .exe files to a folder without cleaning or modifying the source
+# Extract-only mode: copy infected .exe files without cleaning or modifying the source
+# No arguments after --extract-only: scan all fixed/removable drives and save to the default quarantine folder
+.\MTB-Expiros-In-Exe-Cleaner.exe --extract-only
+
+# Scan one source folder (or file) and save to the default quarantine folder
+.\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads"
+
+# Scan one source and save to an explicit destination folder
 .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads" "E:\MTB_Samples"
 ```
 
 Extract-only mode scans only `.exe` files, leaves every source file untouched and writes each infected
 sample with its original `.exe` name into the destination folder (`name.1.exe`, `name.2.exe`, ... on
 name collisions). It verifies the copied bytes by SHA-256, writes `extract_report_*.txt` into the
-destination folder, and rejects a destination folder located inside the source folder. Use it to
-collect infected executable samples without running the cleaner on the source tree.
+destination folder, and rejects a destination folder located inside the source folder. If no
+destination is passed, it uses the same default quarantine folder as the cleaner:
+`MTB_Quarantine` on the first available non-C fixed/removable drive, otherwise
+`C:\MTB_Quarantine` with a warning. The destination folder is excluded from the scan when scanning
+whole drives, so extracted samples are not re-scanned. Use it to collect infected executable samples
+without running the cleaner on the source tree.
 
 From source:
 
 ```powershell
 uv sync
 uv run python mtb_expiros_in_exe_cleaner.py "D:\Downloads"
+uv run python mtb_expiros_in_exe_cleaner.py --extract-only
 uv run python mtb_expiros_in_exe_cleaner.py --extract-only "D:\Downloads" "E:\MTB_Samples"
 ```
 
@@ -102,8 +114,9 @@ uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_2
 - Cuts the injected payload region and restores the original overlay alignment.
 - Writes the cleaned file atomically, then re-runs detection, checks the restored section header and
   hook site, and verifies the written bytes.
-- Extract-only mode (`--extract-only <source> <dest>`) copies infected `.exe` files with their
-  original bytes into `<dest>` without cleaning; prints `[DA TRICH XUAT]` per copied file and
+- Extract-only mode (`--extract-only [source] [dest]`) copies infected `.exe` files with their
+  original bytes into `<dest>` (default: quarantine folder; source default: all fixed/removable
+  drives) without cleaning; prints `[DA TRICH XUAT]` per copied file and
   `[=] XONG ... (che do chi trich xuat, khong khu)` summary.
 - Prints one console line per infected file with `[THANH CONG]`/`[THAT BAI]`, `co_the_chay=CO/KHONG`, reason, quarantine copy and SHA-256.
   `co_the_chay=CO` means the original image/overlay bytes were preserved and the hook was verified;

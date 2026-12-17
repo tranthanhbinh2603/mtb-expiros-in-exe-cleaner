@@ -250,11 +250,18 @@ jobs:
             # Scan all fixed/removable drives
             .\MTB-Expiros-In-Exe-Cleaner.exe
 
-            # Extract-only mode: copy infected .exe samples to a folder without cleaning
+            # Extract-only mode: copy infected .exe samples without cleaning
+            # No extra args: scan all fixed/removable drives, save to default MTB_Quarantine folder
+            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only
+
+            # Optional: source only (uses default MTB_Quarantine folder)
+            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads"
+
+            # Optional: source and explicit destination
             .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads" "E:\MTB_Samples"
             ```
 
-            - Extract-only mode scans only `.exe`, leaves source files untouched, copies infected samples with original names (`.1`, `.2` on collisions), verifies bytes by SHA-256 and writes `extract_report_*.txt` in the destination folder.
+            - Extract-only mode scans only `.exe`, leaves source files untouched, copies infected samples with original names (`.1`, `.2` on collisions), verifies bytes by SHA-256 and writes `extract_report_*.txt` in the destination folder. With no path arguments it scans all fixed/removable drives and writes to the default `MTB_Quarantine` folder (first non-C drive, fallback `C:\MTB_Quarantine`), excluding the destination from the scan.
             - Removes MTB/Expiros loader, encrypted body, hooks and injected section region.
             - Restores section metadata, PE checksum, overlay alignment and certificate directory.
             - Verifies every cleaned file with the built-in detector before replacing it.

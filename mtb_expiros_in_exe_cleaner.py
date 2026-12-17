@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 MAX_FILE_MB = 512
 SKIP_DIR_NAMES = {"$recycle.bin", "system volume information"}
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
@@ -1713,12 +1713,15 @@ def save_extracted_sample(dest_dir: str, src_path: str, data: bytes) -> str:
             raise
 
 
-def iter_files(roots, exts):
+def iter_files(roots, exts, exclude_dirs=()):
     seen = set()
+    excluded = {os.path.normcase(os.path.abspath(d)) for d in exclude_dirs if d}
     for root in roots:
         if os.path.isfile(root):
             if os.path.splitext(root)[1].lower() in exts:
                 yield root
+            continue
+        if excluded and os.path.normcase(os.path.abspath(root)) in excluded:
             continue
         for dp, dns, fns in os.walk(
             root, topdown=True, followlinks=False, onerror=lambda e: None
@@ -1728,6 +1731,8 @@ def iter_files(roots, exts):
                 for d in dns
                 if d.lower() not in SKIP_DIR_NAMES
                 and (not is_reparse_point(os.path.join(dp, d)))
+                and os.path.normcase(os.path.abspath(os.path.join(dp, d)))
+                not in excluded
             ]
             for n in sorted(fns):
                 ln = n.lower()
@@ -2036,20 +2041,20 @@ def main():
     quarantine_dir = ""
     source_arg: str | None
     if argv and argv[0] == "--extract-only":
-        if len(argv) != 3:
+        if len(argv) > 3:
             print(
-                "Dung: python %s --extract-only <folder_hoac_file> <thu_muc_trich_xuat>"
+                "Dung: python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]"
                 % os.path.basename(sys.argv[0]),
                 file=sys.stderr,
             )
             return 2
         extract_only = True
-        source_arg = argv[1]
-        extract_dir = argv[2]
+        source_arg = argv[1] if len(argv) >= 2 else None
+        extract_dir = argv[2] if len(argv) == 3 else None
     elif len(argv) > 1:
         print(
             "Dung: python %s [folder_hoac_file]\n"
-            "      python %s --extract-only <folder_hoac_file> <thu_muc_trich_xuat>"
+            "      python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]"
             % (os.path.basename(sys.argv[0]), os.path.basename(sys.argv[0])),
             file=sys.stderr,
         )
@@ -2061,7 +2066,7 @@ def main():
         return 2
     if extract_only:
         if extract_dir is None:
-            return 2
+            extract_dir = pick_quarantine_dir()[0]
         if os.path.isfile(extract_dir):
             print(
                 "[!] Thu muc trich xuat dang la mot file: %s" % extract_dir,
@@ -2130,7 +2135,8 @@ def main():
     n_run_ok = n_run_no = n_extracted = 0
     t0 = time.time()
     scan_exts = (".exe",) if extract_only else DEFAULT_EXTS
-    for p in iter_files(roots, scan_exts):
+    exclude_dirs = (extract_dir,) if extract_only and extract_dir else ()
+    for p in iter_files(roots, scan_exts, exclude_dirs):
         n_seen += 1
         try:
             size = os.path.getsize(p)
