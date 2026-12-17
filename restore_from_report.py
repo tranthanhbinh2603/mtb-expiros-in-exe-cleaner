@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import stat
+import subprocess
 import sys
 import time
 from typing import Any
@@ -31,6 +32,192 @@ def is_admin() -> bool:
         return bool(shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def relaunch_elevated() -> int | None:
+    if is_admin():
+        return None
+    if os.environ.get("MTB_EXPIROS_NO_ELEVATE") == "1":
+        return None
+    try:
+        shell32: Any = ctypes.windll.shell32
+        kernel32: Any = ctypes.windll.kernel32
+        if "__compiled__" in globals() or getattr(sys, "frozen", False):
+            target = os.path.abspath(sys.argv[0])
+            params = subprocess.list2cmdline(sys.argv[1:])
+        else:
+            target = os.path.abspath(sys.executable)
+            params = subprocess.list2cmdline(
+                [os.path.abspath(sys.argv[0]), *sys.argv[1:]]
+            )
+
+        class SHELLEXECUTEINFOW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.c_ulong),
+                ("fMask", ctypes.c_ulong),
+                ("hwnd", ctypes.c_void_p),
+                ("lpVerb", ctypes.c_wchar_p),
+                ("lpFile", ctypes.c_wchar_p),
+                ("lpParameters", ctypes.c_wchar_p),
+                ("lpDirectory", ctypes.c_wchar_p),
+                ("nShow", ctypes.c_int),
+                ("hInstApp", ctypes.c_void_p),
+                ("lpIDList", ctypes.c_void_p),
+                ("lpClass", ctypes.c_wchar_p),
+                ("hkeyClass", ctypes.c_void_p),
+                ("dwHotKey", ctypes.c_ulong),
+                ("hIconOrMonitor", ctypes.c_void_p),
+                ("hProcess", ctypes.c_void_p),
+            ]
+
+        sei = SHELLEXECUTEINFOW()
+        sei.cbSize = ctypes.sizeof(SHELLEXECUTEINFOW)
+        sei.fMask = 0x00000040
+        sei.lpVerb = "runas"
+        sei.lpFile = target
+        sei.lpParameters = params
+        sei.lpDirectory = os.getcwd()
+        sei.nShow = 1
+        if not shell32.ShellExecuteExW(ctypes.byref(sei)):
+            return None
+        if sei.hProcess:
+            kernel32.WaitForSingleObject(ctypes.c_void_p(sei.hProcess), 0xFFFFFFFF)
+            code = ctypes.c_ulong(0)
+            kernel32.GetExitCodeProcess(
+                ctypes.c_void_p(sei.hProcess), ctypes.byref(code)
+            )
+            kernel32.CloseHandle(ctypes.c_void_p(sei.hProcess))
+            return int(code.value)
+        return 0
+    except Exception:
+        return None
+
+
+def enable_privileges() -> None:
+    try:
+        advapi32: Any = ctypes.windll.advapi32
+        kernel32: Any = ctypes.windll.kernel32
+    except Exception:
+        return
+
+    class LUID(ctypes.Structure):
+        _fields_ = [("LowPart", ctypes.c_ulong), ("HighPart", ctypes.c_long)]
+
+    class LUID_AND_ATTRIBUTES(ctypes.Structure):
+        _fields_ = [("Luid", LUID), ("Attributes", ctypes.c_ulong)]
+
+    class TOKEN_PRIVILEGES(ctypes.Structure):
+        _fields_ = [
+            ("PrivilegeCount", ctypes.c_ulong),
+            ("Privileges", LUID_AND_ATTRIBUTES * 1),
+        ]
+
+    try:
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        advapi32.OpenProcessToken.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.OpenProcessToken.restype = ctypes.c_int
+        advapi32.LookupPrivilegeValueW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(LUID),
+        ]
+        advapi32.LookupPrivilegeValueW.restype = ctypes.c_int
+        advapi32.AdjustTokenPrivileges.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(TOKEN_PRIVILEGES),
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        advapi32.AdjustTokenPrivileges.restype = ctypes.c_int
+        token = ctypes.c_void_p()
+        if not advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), 0x28, ctypes.byref(token)
+        ):
+            return
+        try:
+            for name in (
+                "SeDebugPrivilege",
+                "SeBackupPrivilege",
+                "SeRestorePrivilege",
+                "SeTakeOwnershipPrivilege",
+                "SeSecurityPrivilege",
+            ):
+                luid = LUID()
+                if not advapi32.LookupPrivilegeValueW(None, name, ctypes.byref(luid)):
+                    continue
+                tp = TOKEN_PRIVILEGES()
+                tp.PrivilegeCount = 1
+                tp.Privileges[0].Luid = luid
+                tp.Privileges[0].Attributes = 2
+                advapi32.AdjustTokenPrivileges(
+                    token, False, ctypes.byref(tp), 0, None, None
+                )
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:
+        return
+
+
+def _quiet_run(args: list[str]) -> None:
+    try:
+        subprocess.run(
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=30,
+        )
+    except Exception:
+        return
+
+
+def fix_file_access(path: str) -> None:
+    if not is_admin():
+        return
+    targets = []
+    if os.path.exists(path):
+        targets.append(path)
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent and os.path.isdir(parent):
+        targets.append(parent)
+    for target in targets:
+        try:
+            _quiet_run(["takeown.exe", "/F", target, "/A"])
+            if os.path.isdir(target):
+                _quiet_run(
+                    [
+                        "icacls.exe",
+                        target,
+                        "/grant",
+                        "*S-1-5-32-544:(OI)(CI)F",
+                        "/C",
+                        "/Q",
+                    ]
+                )
+            else:
+                _quiet_run(
+                    [
+                        "icacls.exe",
+                        target,
+                        "/grant",
+                        "*S-1-5-32-544:F",
+                        "/C",
+                        "/Q",
+                    ]
+                )
+                try:
+                    os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+                except Exception:
+                    pass
+        except Exception:
+            continue
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -140,25 +327,42 @@ def parse_report(report_path: str):
 
 def write_atomic(path: str, content: bytes) -> None:
     parent = os.path.dirname(os.path.abspath(path))
-    os.makedirs(parent, exist_ok=True)
+    try:
+        os.makedirs(parent, exist_ok=True)
+    except PermissionError:
+        fix_file_access(parent)
+        os.makedirs(parent, exist_ok=True)
     tmp = path + ".restore_tmp"
     orig_mode = None
     try:
         orig_mode = stat.S_IMODE(os.stat(path).st_mode)
     except OSError:
         pass
-    with open(tmp, "wb") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
+
+    def write_tmp() -> None:
+        with open(tmp, "wb") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+
     try:
-        os.replace(tmp, path)
-    except PermissionError:
         try:
-            os.chmod(path, stat.S_IWRITE)
-        except Exception:
-            pass
-        os.replace(tmp, path)
+            write_tmp()
+        except PermissionError:
+            fix_file_access(path)
+            write_tmp()
+        try:
+            os.replace(tmp, path)
+        except PermissionError:
+            try:
+                os.chmod(path, stat.S_IWRITE)
+            except Exception:
+                pass
+            try:
+                os.replace(tmp, path)
+            except PermissionError:
+                fix_file_access(path)
+                os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             try:
@@ -222,6 +426,10 @@ def main() -> int:
     )
     ap.add_argument("--lien-tuc", action="store_true", help="khong hoi gi, ghi de ngay")
     a = ap.parse_args()
+    elevated_code = relaunch_elevated()
+    if elevated_code is not None:
+        return elevated_code
+    enable_privileges()
     if not is_admin():
         print(
             "[!] CANH BAO: khong chay bang quyen Administrator; co the gap Permission denied.",

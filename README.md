@@ -20,7 +20,13 @@ https://github.com/tranthanhbinh2603/mtb-expiros-in-exe-cleaner/releases/latest/
 ## Usage
 
 The tool accepts at most one argument: a folder (or a single file) to scan. If omitted, it scans
-all fixed and removable drives.
+all fixed and removable drives. Both EXEs request Administrator via UAC; when run from source on a
+non-admin console they relaunch themselves elevated. The elevated process also enables
+backup/restore/take-ownership/debug token privileges and, on `Permission denied`, repairs the target
+file/folder ACL with `takeown.exe` + `icacls.exe` before retrying. This resolves ACL-protected files
+such as DriverStore and TrustedInstaller-owned files, but cannot bypass a kernel self-protection
+driver (for example Malwarebytes Anti-Malware self-protection): disable that product's self-protection
+or stop its service first.
 
 ```powershell
 # Scan one folder and clean infected files in place

@@ -77,6 +77,7 @@ jobs:
             --onefile `
             --zig `
             --windows-console-mode=force `
+            --windows-uac-admin `
             --windows-icon-from-ico=assets/app.ico `
             --windows-company-name=BINH `
             --windows-product-name="MTB Expiros Restore From Report" `
@@ -100,6 +101,7 @@ jobs:
             --onefile `
             --zig `
             --windows-console-mode=force `
+            --windows-uac-admin `
             --windows-icon-from-ico=assets/app.ico `
             --windows-company-name=BINH `
             --windows-product-name="MTB Expiros In-EXE Cleaner" `
