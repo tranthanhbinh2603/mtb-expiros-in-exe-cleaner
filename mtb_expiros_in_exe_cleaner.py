@@ -14,11 +14,12 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 MAX_FILE_MB = 512
-SKIP_DIR_NAMES = {"$recycle.bin", "system volume information"}
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
+IO_REPARSE_TAG_APPEXECLINK = 0x8000001B
+FSCTL_GET_REPARSE_POINT = 0x000900A8
 
 
 def u16(b, o):
@@ -1622,13 +1623,88 @@ def list_all_drives():
     return out
 
 
-def is_reparse_point(path):
+def resolve_reparse_target(path: str) -> str | None:
+    if os.name != "nt":
+        return None
     try:
         st = os.lstat(path)
         attrs = getattr(st, "st_file_attributes", 0)
-        return bool(attrs & 1024)
+        if not attrs & 1024:
+            return None
+        k32: Any = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+        ]
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.DeviceIoControl.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.c_void_p,
+        ]
+        k32.DeviceIoControl.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+        handle = k32.CreateFileW(
+            path,
+            0x80000000,
+            7,
+            None,
+            3,
+            0x00200000 | 0x02000000,
+            None,
+        )
+        if handle in (None, 0) or handle == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            buf = ctypes.create_string_buffer(16 * 1024)
+            returned = ctypes.c_ulong(0)
+            if not k32.DeviceIoControl(
+                handle,
+                FSCTL_GET_REPARSE_POINT,
+                None,
+                0,
+                buf,
+                len(buf),
+                ctypes.byref(returned),
+                None,
+            ):
+                return None
+            raw = buf.raw[: returned.value]
+        finally:
+            k32.CloseHandle(handle)
+        if len(raw) < 12:
+            return None
+        tag = struct.unpack_from("<I", raw, 0)[0]
+        if tag != IO_REPARSE_TAG_APPEXECLINK:
+            return None
+        payload = raw[8:]
+        off = 4
+        strings: list[str] = []
+        while off + 2 <= len(payload):
+            end = off
+            while end + 1 < len(payload) and payload[end : end + 2] != b"\x00\x00":
+                end += 2
+            s = payload[off:end].decode("utf-16le", errors="replace")
+            strings.append(s)
+            off = end + 2
+            if off >= len(payload):
+                break
+        if len(strings) >= 3 and strings[2]:
+            return strings[2]
     except Exception:
-        return True
+        return None
+    return None
 
 
 def pick_quarantine_dir() -> tuple[str, bool]:
@@ -1713,42 +1789,86 @@ def save_extracted_sample(dest_dir: str, src_path: str, data: bytes) -> str:
             raise
 
 
-def iter_files(roots, exts, exclude_dirs=()):
-    seen = set()
-    excluded = {os.path.normcase(os.path.abspath(d)) for d in exclude_dirs if d}
+def iter_files(roots, exts, exclude_dirs=(), walk_errors=None):
+    seen_files = set()
+    seen_dirs = set()
+    excluded_abs = {os.path.normcase(os.path.abspath(d)) for d in exclude_dirs if d}
+    excluded_real = set()
+    for d in exclude_dirs:
+        if not d:
+            continue
+        try:
+            excluded_real.add(os.path.normcase(os.path.realpath(d)))
+        except Exception:
+            pass
+
+    def is_excluded(path):
+        if not excluded_abs:
+            return False
+        try:
+            if os.path.normcase(os.path.abspath(path)) in excluded_abs:
+                return True
+            return os.path.normcase(os.path.realpath(path)) in excluded_real
+        except Exception:
+            return False
+
+    def record_walk_error(path, err):
+        if walk_errors is not None:
+            walk_errors.append((path, str(err)))
+
     for root in roots:
         if os.path.isfile(root):
             if os.path.splitext(root)[1].lower() in exts:
-                yield root
+                try:
+                    rp = os.path.realpath(root)
+                except Exception:
+                    rp = root
+                if rp not in seen_files:
+                    seen_files.add(rp)
+                    yield root
             continue
-        if excluded and os.path.normcase(os.path.abspath(root)) in excluded:
-            continue
-        for dp, dns, fns in os.walk(
-            root, topdown=True, followlinks=False, onerror=lambda e: None
-        ):
-            dns[:] = [
-                d
-                for d in dns
-                if d.lower() not in SKIP_DIR_NAMES
-                and (not is_reparse_point(os.path.join(dp, d)))
-                and os.path.normcase(os.path.abspath(os.path.join(dp, d)))
-                not in excluded
-            ]
-            for n in sorted(fns):
-                ln = n.lower()
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            if is_excluded(cur):
+                continue
+            try:
+                cur_real = os.path.normcase(os.path.realpath(cur))
+            except Exception:
+                cur_real = os.path.normcase(os.path.abspath(cur))
+            if cur_real in seen_dirs:
+                continue
+            seen_dirs.add(cur_real)
+            try:
+                entries = sorted(os.scandir(cur), key=lambda e: e.name.lower())
+            except OSError as e:
+                record_walk_error(cur, e)
+                continue
+            subdirs = []
+            for ent in entries:
+                p = ent.path
+                try:
+                    is_dir = ent.is_dir(follow_symlinks=True)
+                except OSError as e:
+                    record_walk_error(p, e)
+                    continue
+                if is_dir:
+                    subdirs.append(p)
+                    continue
+                ln = ent.name.lower()
                 if ln.endswith(SKIP_SUFFIXES):
                     continue
                 if os.path.splitext(ln)[1] not in exts:
                     continue
-                p = os.path.join(dp, n)
                 try:
                     rp = os.path.realpath(p)
                 except Exception:
                     rp = p
-                if rp in seen:
+                if rp in seen_files:
                     continue
-                seen.add(rp)
+                seen_files.add(rp)
                 yield p
+            stack.extend(reversed(subdirs))
 
 
 def is_admin() -> bool:
@@ -2132,20 +2252,25 @@ def main():
             print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
 
     n_seen = n_read = n_inf = n_clean = n_suspect = n_skip_big = n_err = 0
-    n_run_ok = n_run_no = n_extracted = 0
+    n_run_ok = n_run_no = n_extracted = n_unread = 0
+    walk_errors: list[tuple[str, str]] = []
     t0 = time.time()
     scan_exts = (".exe",) if extract_only else DEFAULT_EXTS
     exclude_dirs = (extract_dir,) if extract_only and extract_dir else ()
-    for p in iter_files(roots, scan_exts, exclude_dirs):
+    for p in iter_files(roots, scan_exts, exclude_dirs, walk_errors):
         n_seen += 1
         try:
             size = os.path.getsize(p)
         except OSError as e:
-            print("[!] khong doc size: %s (%s)" % (p, e), flush=True)
+            n_unread += 1
+            report_line("[KHONG DOC DUOC] %s | loi=khong doc duoc size: %s" % (p, e))
             continue
         if max_bytes and size > max_bytes:
             n_skip_big += 1
             continue
+        data: bytes | None = None
+        read_path = p
+        read_err: Exception | None = None
         try:
             try:
                 with open(p, "rb") as f:
@@ -2156,10 +2281,28 @@ def main():
                 fix_file_access(p)
                 with open(p, "rb") as f:
                     data = f.read()
-            n_read += 1
         except Exception as e:
-            print("[!] khong doc duoc: %s (%s)" % (p, e), flush=True)
+            read_err = e
+            resolved = resolve_reparse_target(p)
+            if resolved:
+                if os.path.isfile(resolved):
+                    try:
+                        with open(resolved, "rb") as f:
+                            data = f.read()
+                        read_path = resolved
+                        read_err = None
+                    except Exception as e2:
+                        read_err = e2
+                else:
+                    read_err = FileNotFoundError(
+                        "alias tro den %s khong ton tai" % resolved
+                    )
+        if data is None:
+            n_unread += 1
+            report_line("[KHONG DOC DUOC] %s | loi=%s" % (p, read_err))
             continue
+        n_read += 1
+        extra = " | nguon_thuc_te=%s" % read_path if read_path != p else ""
         try:
             r = phan_tich(data)
         except Exception as e:
@@ -2186,23 +2329,23 @@ def main():
                     raise ValueError("byte sau khi copy khong khop")
                 n_extracted += 1
                 report_line(
-                    "[DA TRICH XUAT] %s | dich=%s | variant=%s | sha256=%s | size=%d"
-                    % (p, out_path, r.get("variant"), sha, len(data))
+                    "[DA TRICH XUAT] %s | dich=%s | variant=%s | sha256=%s | size=%d%s"
+                    % (p, out_path, r.get("variant"), sha, len(data), extra)
                 )
             except Exception as e:
                 n_err += 1
                 report_line(
-                    "[THAT BAI] %s | ly_do=khong copy duoc file nhiem vao thu muc trich xuat: %s | variant=%s | sha_truoc=%s"
-                    % (p, e, r.get("variant"), sha)
+                    "[THAT BAI] %s | ly_do=khong copy duoc file nhiem vao thu muc trich xuat: %s | variant=%s | sha_truoc=%s%s"
+                    % (p, e, r.get("variant"), sha, extra)
                 )
             continue
         try:
-            qpath = save_quarantine(quarantine_dir, p, data)
+            qpath = save_quarantine(quarantine_dir, read_path, data)
         except Exception as e:
             n_err += 1
             report_line(
-                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=khong copy duoc file nhiem vao quarantine: %s | variant=%s | sha_truoc=%s"
-                % (p, e, r.get("variant"), sha)
+                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=khong copy duoc file nhiem vao quarantine: %s | variant=%s | sha_truoc=%s%s"
+                % (p, e, r.get("variant"), sha, extra)
             )
             continue
         try:
@@ -2210,8 +2353,8 @@ def main():
             if phan_tich(clean).get("verdict") != "clean":
                 raise ValueError("ket qua khu khong sach")
             expected_sha = sha256(clean)
-            write_atomic(p, clean)
-            with open(p, "rb") as f:
+            write_atomic(read_path, clean)
+            with open(read_path, "rb") as f:
                 after = f.read()
             if phan_tich(after).get("verdict") != "clean":
                 raise ValueError("file sau khi ghi van con infection")
@@ -2224,7 +2367,7 @@ def main():
             else:
                 n_run_no += 1
             report_line(
-                "[THANH CONG] %s | co_the_chay=%s | ly_do=%s | variant=%s | quarantine=%s | sha_sau=%s | size_sau=%d"
+                "[THANH CONG] %s | co_the_chay=%s | ly_do=%s | variant=%s | quarantine=%s | sha_sau=%s | size_sau=%d%s"
                 % (
                     p,
                     co_the_chay,
@@ -2233,18 +2376,22 @@ def main():
                     qpath,
                     expected_sha,
                     len(clean),
+                    extra,
                 )
             )
         except Exception as e:
             n_err += 1
             report_line(
-                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s"
-                % (p, e, r.get("variant"), qpath, sha)
+                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s%s"
+                % (p, e, r.get("variant"), qpath, sha, extra)
             )
+    for walk_path, walk_err in walk_errors:
+        n_unread += 1
+        report_line("[KHONG TRUY CAP] %s | loi=%s" % (walk_path, walk_err))
     if extract_only:
         n_failed = n_inf - n_extracted
         report_line(
-            "\n[=] XONG sau %.1fs (che do chi trich xuat, khong khu): gap=%d doc=%d nhiem=%d da_trich_xuat=%d that_bai=%d suspect=%d bo_qua_lon=%d loi=%d"
+            "\n[=] XONG sau %.1fs (che do chi trich xuat, khong khu): gap=%d doc=%d nhiem=%d da_trich_xuat=%d that_bai=%d suspect=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
             % (
                 time.time() - t0,
                 n_seen,
@@ -2254,6 +2401,7 @@ def main():
                 n_failed,
                 n_suspect,
                 n_skip_big,
+                n_unread,
                 n_err,
             )
         )
@@ -2261,7 +2409,7 @@ def main():
         n_saved = n_clean
         n_failed = n_inf - n_clean
         report_line(
-            "\n[=] XONG sau %.1fs: gap=%d doc=%d nhiem=%d thanh_cong=%d that_bai=%d co_the_chay_CO=%d co_the_chay_KHONG=%d suspect=%d bo_qua_lon=%d loi=%d"
+            "\n[=] XONG sau %.1fs: gap=%d doc=%d nhiem=%d thanh_cong=%d that_bai=%d co_the_chay_CO=%d co_the_chay_KHONG=%d suspect=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
             % (
                 time.time() - t0,
                 n_seen,
@@ -2273,11 +2421,12 @@ def main():
                 n_run_no,
                 n_suspect,
                 n_skip_big,
+                n_unread,
                 n_err,
             )
         )
     print("[i] Bao cao txt: %s" % report_path, flush=True)
-    return 0 if n_err == 0 else 1
+    return 0 if n_err == 0 and n_unread == 0 else 1
 
 
 if __name__ == "__main__":

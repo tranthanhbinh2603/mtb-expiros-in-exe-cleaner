@@ -124,6 +124,14 @@ uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_2
   (for example an unknown original call target at the hook site).
 - Writes the same per-file results plus summary to `rescue_report_YYYYmmdd_HHMMSS.txt` in the quarantine folder.
 - Does not create a second backup in the source folder; failed, unreadable, or quarantine-copy-failed files are left untouched and reported.
+- Scans every reachable directory without silently skipping `$Recycle.Bin`,
+  `System Volume Information`, reparse points/junctions or inaccessible directories.
+  Directory reparse points are followed with cycle detection (visited target paths).
+- Resolves Windows App Execution Alias reparse points (`IO_REPARSE_TAG_APPEXECLINK`, for example
+  `Microsoft\WindowsApps\notepad.exe`) to their real target file and scans/copies that target;
+  `nguon_thuc_te=...` is recorded in the report when the scanned path is an alias.
+- Prints `[KHONG DOC DUOC]` / `[KHONG TRUY CAP]` for every file or directory that still cannot be
+  read, counts them as `khong_doc_duoc=N` in the summary, and exits `1` if any remain.
 - Skips `.infected`, `.nhiem`, `.khu_tmp` and known backup suffixes.
 
 Run from an elevated PowerShell window when scanning protected locations such as `Program Files`.

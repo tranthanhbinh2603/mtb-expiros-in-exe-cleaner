@@ -71,7 +71,7 @@ jobs:
           $out = & python mtb_expiros_in_exe_cleaner.py --extract-only $work $extractDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "Extract-only smoke test failed with exit code $LASTEXITCODE" }
-          if ($out -notmatch 'da_trich_xuat=0') { throw 'Unexpected extract-only smoke test summary' }
+          if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected extract-only smoke test summary' }
           if (Get-ChildItem -LiteralPath $extractDest -Filter '*.exe' -ErrorAction SilentlyContinue) { throw 'Extract-only copied a clean file' }
           $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
           if ($before -ne $after) { throw 'Extract-only modified the source file' }
@@ -173,7 +173,7 @@ jobs:
           $out = & $exe --extract-only $work $extractDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE extract-only smoke test failed with exit code $LASTEXITCODE" }
-          if ($out -notmatch 'da_trich_xuat=0') { throw 'Unexpected EXE extract-only summary' }
+          if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected EXE extract-only summary' }
           Write-Host 'EXE SMOKE TEST OK'
 
       - name: Verify restore EXE and smoke test
@@ -262,6 +262,7 @@ jobs:
             ```
 
             - Extract-only mode scans only `.exe`, leaves source files untouched, copies infected samples with original names (`.1`, `.2` on collisions), verifies bytes by SHA-256 and writes `extract_report_*.txt` in the destination folder. With no path arguments it scans all fixed/removable drives and writes to the default `MTB_Quarantine` folder (first non-C drive, fallback `C:\MTB_Quarantine`), excluding the destination from the scan.
+            - No silent skipping: directory reparse points are followed with cycle detection, Windows App Execution Alias `.exe` reparse points are resolved to their real target and scanned, and every unreadable file/directory is reported as `[KHONG DOC DUOC]`/`[KHONG TRUY CAP]` with `khong_doc_duoc=N` in the summary (exit code 1 if any remain).
             - Removes MTB/Expiros loader, encrypted body, hooks and injected section region.
             - Restores section metadata, PE checksum, overlay alignment and certificate directory.
             - Verifies every cleaned file with the built-in detector before replacing it.
