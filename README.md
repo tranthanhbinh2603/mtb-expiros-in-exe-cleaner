@@ -19,8 +19,9 @@ https://github.com/tranthanhbinh2603/mtb-expiros-in-exe-cleaner/releases/latest/
 
 ## Usage
 
-Default mode accepts at most one argument: a folder (or a single file) to scan. If omitted, it scans
-all fixed and removable drives. Both EXEs request Administrator via UAC; when run from source on a
+Default mode accepts an optional folder (or single file) to scan and an optional `--quarantine`
+destination for backups and the report. If the source is omitted, it scans all fixed and removable
+drives. Both EXEs request Administrator via UAC; when run from source on a
 non-admin console they relaunch themselves elevated. The elevated process also enables
 backup/restore/take-ownership/debug token privileges and, on `Permission denied`, repairs the target
 file/folder ACL with `takeown.exe` + `icacls.exe` before retrying. This resolves ACL-protected files
@@ -34,6 +35,15 @@ or stop its service first.
 
 # Scan all fixed/removable drives
 .\MTB-Expiros-In-Exe-Cleaner.exe
+
+# Scan all fixed/removable drives, clean in place, save backups/report to E:\MTB_Quarantine
+.\MTB-Expiros-In-Exe-Cleaner.exe --quarantine "E:\MTB_Quarantine"
+
+# Scan one folder, clean in place, save backups/report to E:\MTB_Quarantine
+.\MTB-Expiros-In-Exe-Cleaner.exe "D:\Downloads" --quarantine "E:\MTB_Quarantine"
+
+# Same with named aliases (--out, --dest, -q, -o)
+.\MTB-Expiros-In-Exe-Cleaner.exe --quarantine="E:\MTB_Quarantine"
 
 # Extract-only mode: copy infected .exe files without cleaning or modifying the source
 # No arguments after --extract-only: scan all fixed/removable drives and save to the default quarantine folder
@@ -67,6 +77,7 @@ From source:
 ```powershell
 uv sync
 uv run python mtb_expiros_in_exe_cleaner.py "D:\Downloads"
+uv run python mtb_expiros_in_exe_cleaner.py --quarantine "E:\MTB_Quarantine"
 uv run python mtb_expiros_in_exe_cleaner.py --extract-only
 uv run python mtb_expiros_in_exe_cleaner.py --extract-only --quarantine "E:\MTB_Samples"
 uv run python mtb_expiros_in_exe_cleaner.py --extract-only "D:\Downloads" "E:\MTB_Samples"
@@ -112,7 +123,8 @@ uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_2
   hooks are restored from the original code layout. If the original call target cannot be identified,
   the file is still cleaned but reported as `co_the_chay=KHONG`.
 - Copies every infected original to `MTB_Quarantine` on the first available non-C drive
-  (for example `D:\MTB_Quarantine`), using `.infected` extension so security tools do not
+  (for example `D:\MTB_Quarantine`), or to the folder passed with `--quarantine`, using `.infected`
+  extension so security tools do not
   scan/block it. Duplicate names become `name.exe.1.infected`, `name.exe.2.infected`, etc.
   If no non-C drive exists, it warns and falls back to `C:\MTB_Quarantine`.
 - Detects the MTB/Expiros encrypted body across the known variants and structural fallback.

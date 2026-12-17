@@ -66,6 +66,13 @@ jobs:
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected smoke test summary' }
           $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
           if ($before -ne $after) { throw 'Clean file was modified by the scanner' }
+          $quarantineDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-quarantine'
+          if (Test-Path -LiteralPath $quarantineDest) { Remove-Item -Recurse -Force -LiteralPath $quarantineDest }
+          $out = & python mtb_expiros_in_exe_cleaner.py $work --quarantine $quarantineDest 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "Cleaner --quarantine smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected cleaner --quarantine summary' }
+          if (-not (Get-ChildItem -LiteralPath $quarantineDest -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Cleaner --quarantine did not write report' }
           $extractDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-extract'
           if (Test-Path -LiteralPath $extractDest) { Remove-Item -Recurse -Force -LiteralPath $extractDest }
           $out = & python mtb_expiros_in_exe_cleaner.py --extract-only $work $extractDest 2>&1 | Out-String
@@ -175,6 +182,13 @@ jobs:
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected EXE smoke test summary' }
+          $quarantineDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-quarantine'
+          if (Test-Path -LiteralPath $quarantineDest) { Remove-Item -Recurse -Force -LiteralPath $quarantineDest }
+          $out = & $exe $work --quarantine $quarantineDest 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "EXE cleaner --quarantine smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected EXE cleaner --quarantine summary' }
+          if (-not (Get-ChildItem -LiteralPath $quarantineDest -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE cleaner --quarantine did not write report' }
           $extractDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-extract'
           if (Test-Path -LiteralPath $extractDest) { Remove-Item -Recurse -Force -LiteralPath $extractDest }
           $out = & $exe --extract-only $work $extractDest 2>&1 | Out-String
@@ -264,6 +278,12 @@ jobs:
             # Scan all fixed/removable drives
             .\MTB-Expiros-In-Exe-Cleaner.exe
 
+            # Scan all fixed/removable drives, clean in place, save backups/report to E:\MTB_Quarantine
+            .\MTB-Expiros-In-Exe-Cleaner.exe --quarantine "E:\MTB_Quarantine"
+
+            # Scan one folder, clean in place, save backups/report to E:\MTB_Quarantine
+            .\MTB-Expiros-In-Exe-Cleaner.exe "D:\Downloads" --quarantine "E:\MTB_Quarantine"
+
             # Extract-only mode: copy infected .exe samples without cleaning
             # No extra args: scan all fixed/removable drives, save to default MTB_Quarantine folder
             .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only
@@ -281,6 +301,7 @@ jobs:
 
             - Extract-only mode scans only `.exe`, leaves source files untouched, copies infected samples with original names (`.1`, `.2` on collisions), verifies bytes by SHA-256 and writes `extract_report_*.txt` in the destination folder. With no path arguments it scans all fixed/removable drives and writes to the default `MTB_Quarantine` folder (first non-C drive, fallback `C:\MTB_Quarantine`), excluding the destination from the scan.
             - No silent skipping: directory reparse points are followed with cycle detection, Windows App Execution Alias `.exe` reparse points are resolved to their real target and scanned, and every unreadable file/directory is reported as `[KHONG DOC DUOC]`/`[KHONG TRUY CAP]` with `khong_doc_duoc=N` in the summary (exit code 1 if any remain).
+            - Cleaner mode accepts `--quarantine <folder>` (aliases `--out`, `--dest`, `-q`, `-o`) to scan all fixed/removable drives (or an optional source) and write `.infected` backups plus `rescue_report_*.txt` to that folder instead of the default `MTB_Quarantine`.
             - Removes MTB/Expiros loader, encrypted body, hooks and injected section region.
             - Restores section metadata, PE checksum, overlay alignment and certificate directory.
             - Verifies every cleaned file with the built-in detector before replacing it.

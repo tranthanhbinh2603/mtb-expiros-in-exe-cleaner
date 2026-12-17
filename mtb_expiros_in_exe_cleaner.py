@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -2156,66 +2156,47 @@ def main():
     enable_privileges()
     reconfigure_output()
     argv = sys.argv[1:]
-    extract_only = False
+    extract_only = "--extract-only" in argv
     extract_dir: str | None = None
-    quarantine_dir = ""
-    source_arg: str | None
-    if argv and argv[0] == "--extract-only":
-        extract_only = True
-        source_args: list[str] = []
-        dest_opt: str | None = None
-        parse_ok = True
-        i = 1
-        while i < len(argv):
-            a = argv[i]
-            if a in ("--quarantine", "--out", "--dest", "-q", "-o"):
-                if i + 1 >= len(argv) or dest_opt is not None:
-                    parse_ok = False
-                    break
-                dest_opt = argv[i + 1]
-                if not dest_opt:
-                    parse_ok = False
-                    break
-                i += 2
-                continue
-            opt_prefix = next(
-                (p for p in ("--quarantine=", "--out=", "--dest=") if a.startswith(p)),
-                None,
-            )
-            if opt_prefix is not None:
-                if dest_opt is not None:
-                    parse_ok = False
-                    break
-                dest_opt = a[len(opt_prefix) :]
-                if not dest_opt:
-                    parse_ok = False
-                    break
-                i += 1
-                continue
-            source_args.append(a)
+    dest_opt: str | None = None
+    source_args: list[str] = []
+    parse_ok = True
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--extract-only":
             i += 1
-        if (
-            not parse_ok
-            or len(source_args) > 2
-            or (dest_opt is not None and len(source_args) > 1)
-        ):
-            print(
-                "Dung: python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]\n"
-                "      python %s --extract-only [folder_hoac_file] --quarantine <thu_muc_trich_xuat>"
-                % (os.path.basename(sys.argv[0]), os.path.basename(sys.argv[0])),
-                file=sys.stderr,
-            )
-            return 2
-        source_arg = source_args[0] if source_args else None
-        if dest_opt is not None:
-            extract_dir = dest_opt
-        elif len(source_args) == 2:
-            extract_dir = source_args[1]
-        else:
-            extract_dir = None
-    elif len(argv) > 1:
+            continue
+        if a in ("--quarantine", "--out", "--dest", "-q", "-o"):
+            if i + 1 >= len(argv) or dest_opt is not None:
+                parse_ok = False
+                break
+            dest_opt = argv[i + 1]
+            if not dest_opt:
+                parse_ok = False
+                break
+            i += 2
+            continue
+        opt_prefix = next(
+            (p for p in ("--quarantine=", "--out=", "--dest=") if a.startswith(p)),
+            None,
+        )
+        if opt_prefix is not None:
+            if dest_opt is not None:
+                parse_ok = False
+                break
+            dest_opt = a[len(opt_prefix) :]
+            if not dest_opt:
+                parse_ok = False
+                break
+            i += 1
+            continue
+        source_args.append(a)
+        i += 1
+    max_source_args = 2 if extract_only and dest_opt is None else 1
+    if not parse_ok or len(source_args) > max_source_args:
         print(
-            "Dung: python %s [folder_hoac_file]\n"
+            "Dung: python %s [folder_hoac_file] [--quarantine <thu_muc_quarantine>]\n"
             "      python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]\n"
             "      python %s --extract-only [folder_hoac_file] --quarantine <thu_muc_trich_xuat>"
             % (
@@ -2226,11 +2207,16 @@ def main():
             file=sys.stderr,
         )
         return 2
-    else:
-        source_arg = argv[0] if argv else None
+    source_arg = source_args[0] if source_args else None
+    if extract_only:
+        if dest_opt is not None:
+            extract_dir = dest_opt
+        elif len(source_args) == 2:
+            extract_dir = source_args[1]
     if source_arg is not None and not os.path.exists(source_arg):
         print("[!] Duong dan khong ton tai: %s" % source_arg, file=sys.stderr)
         return 2
+    exclude_dir_arg: str | None = None
     if extract_only:
         if extract_dir is None:
             extract_dir = pick_quarantine_dir()[0]
@@ -2265,11 +2251,28 @@ def main():
         roots = [source_arg] if source_arg is not None else list_all_drives()
         report_dir = extract_dir
         report_prefix = "extract_report"
+        exclude_dir_arg = extract_dir
     else:
         roots = [source_arg] if source_arg is not None else list_all_drives()
-        quarantine_dir = pick_quarantine_dir()[0]
+        quarantine_dir = dest_opt if dest_opt is not None else pick_quarantine_dir()[0]
+        if os.path.isfile(quarantine_dir):
+            print(
+                "[!] Thu muc quarantine dang la mot file: %s" % quarantine_dir,
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            os.makedirs(quarantine_dir, exist_ok=True)
+        except Exception as e:
+            print(
+                "[!] Khong tao duoc thu muc quarantine: %s (%s)" % (quarantine_dir, e),
+                file=sys.stderr,
+            )
+            return 2
         report_dir = quarantine_dir
         report_prefix = "rescue_report"
+        if dest_opt is not None:
+            exclude_dir_arg = quarantine_dir
     if not roots:
         print("[!] Khong tim thay o dia nao de quet.", file=sys.stderr)
         return 2
@@ -2303,7 +2306,7 @@ def main():
     walk_errors: list[tuple[str, str]] = []
     t0 = time.time()
     scan_exts = (".exe",) if extract_only else DEFAULT_EXTS
-    exclude_dirs = (extract_dir,) if extract_only and extract_dir else ()
+    exclude_dirs = (exclude_dir_arg,) if exclude_dir_arg else ()
     for p in iter_files(roots, scan_exts, exclude_dirs, walk_errors):
         n_seen += 1
         try:
