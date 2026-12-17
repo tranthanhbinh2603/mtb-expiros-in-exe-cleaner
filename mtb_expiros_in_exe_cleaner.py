@@ -1,7 +1,9 @@
 import ctypes
 import hashlib
 import io
+import itertools
 import os
+import re
 import stat
 import struct
 import sys
@@ -9,8 +11,9 @@ import time
 from typing import Any
 
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 MAX_FILE_MB = 512
 SKIP_DIR_NAMES = {"$recycle.bin", "system volume information"}
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
@@ -285,62 +288,355 @@ def _verify_candidate(data, hit, kind):
     }
 
 
-def _structural_detect(data, pe):
+def _canon_reg(name):
+    n = name.lower()
+    alias = {
+        "rax": "rax",
+        "eax": "rax",
+        "ax": "rax",
+        "al": "rax",
+        "ah": "rax",
+        "rbx": "rbx",
+        "ebx": "rbx",
+        "bx": "rbx",
+        "bl": "rbx",
+        "bh": "rbx",
+        "rcx": "rcx",
+        "ecx": "rcx",
+        "cx": "rcx",
+        "cl": "rcx",
+        "ch": "rcx",
+        "rdx": "rdx",
+        "edx": "rdx",
+        "dx": "rdx",
+        "dl": "rdx",
+        "dh": "rdx",
+        "rsi": "rsi",
+        "esi": "rsi",
+        "si": "rsi",
+        "sil": "rsi",
+        "rdi": "rdi",
+        "edi": "rdi",
+        "di": "rdi",
+        "dil": "rdi",
+        "rbp": "rbp",
+        "ebp": "rbp",
+        "bp": "rbp",
+        "bpl": "rbp",
+        "rsp": "rsp",
+        "esp": "rsp",
+        "sp": "rsp",
+        "spl": "rsp",
+    }
+    if n in alias:
+        return alias[n]
+    m = re.match("^(r\\d+)(d|w|b)?$", n)
+    if m:
+        return m.group(1)
+    return None
+
+
+def _reg_width(name):
+    n = name.lower()
+    if n in (
+        "al",
+        "ah",
+        "bl",
+        "bh",
+        "cl",
+        "ch",
+        "dl",
+        "dh",
+        "sil",
+        "dil",
+        "bpl",
+        "spl",
+    ) or re.match("^r\\d+b$", n):
+        return 1
+    if n in ("ax", "bx", "cx", "dx", "si", "di", "bp", "sp") or re.match("^r\\d+w$", n):
+        return 2
+    if n.startswith("e") or re.match("^r\\d+d$", n):
+        return 4
+    if re.match("^r\\d+$", n):
+        return 8
+    return None
+
+
+def _extract_cipher_ops(pe, found):
+    records: list[tuple[str, int, int, int]] = []
+    state: dict[str, tuple[Any, ...]] = {}
+    volatile = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"}
+    md = Cs(CS_ARCH_X86, CS_MODE_64 if pe.is64 else CS_MODE_32)
+    md.detail = True
+    try:
+        for ins0 in found["trace"]["insns"]:
+            dis = list(md.disasm(ins0.bytes, ins0.address, count=1))
+            if not dis:
+                continue
+            ins = dis[0]
+            mn = ins.mnemonic
+            ops = ins.operands
+            if mn == "call":
+                for r in list(state):
+                    if r in volatile:
+                        state.pop(r, None)
+                continue
+            if mn in (
+                "ret",
+                "retf",
+                "nop",
+                "push",
+                "pop",
+                "cmp",
+                "test",
+                "int3",
+                "hlt",
+                "jmp",
+                "je",
+                "jne",
+                "jb",
+                "ja",
+                "jbe",
+                "jae",
+                "jl",
+                "jg",
+                "jle",
+                "jge",
+                "js",
+                "jns",
+            ) or mn.startswith("j"):
+                continue
+            if len(ops) == 2 and mn == "mov" and (ops[0].type == X86_OP_REG):
+                c = _canon_reg(md.reg_name(ops[0].reg))
+                if not c:
+                    continue
+                src = ops[1]
+                if src.type == X86_OP_MEM:
+                    base = md.reg_name(src.mem.base) if src.mem.base else "rip"
+                    cb = _canon_reg(base)
+                    if base in ("rsp", "rbp", "rip") or cb in ("rsp", "rbp"):
+                        state.pop(c, None)
+                    else:
+                        cb_key: str = cb if isinstance(cb, str) else str(base)
+                        st = state.get(cb_key)
+                        if not st or st[0] != "ptr":
+                            st = ("ptr", 0)
+                            state[cb_key] = st
+                        state[c] = ("val", cb_key, st[1] + src.mem.disp, src.size)
+                elif src.type == X86_OP_REG:
+                    cs = _canon_reg(md.reg_name(src.reg))
+                    if cs and cs in state:
+                        state[c] = state[cs]
+                    else:
+                        state[c] = ("ptr", 0)
+                else:
+                    state.pop(c, None)
+            elif (
+                len(ops) == 2
+                and mn == "lea"
+                and (ops[0].type == X86_OP_REG)
+                and (ops[1].type == X86_OP_MEM)
+            ):
+                c = _canon_reg(md.reg_name(ops[0].reg))
+                if not c:
+                    continue
+                base = md.reg_name(ops[1].mem.base) if ops[1].mem.base else "rip"
+                cb = _canon_reg(base)
+                if cb in ("rsp", "rbp"):
+                    state.pop(c, None)
+                    continue
+                if base == "rip" or not cb:
+                    off = 0
+                elif state.get(cb) and state[cb][0] == "ptr":
+                    off = state[cb][1] + ops[1].mem.disp
+                else:
+                    off = 0
+                state[c] = ("ptr", off)
+            elif len(ops) == 2 and mn in ("add", "sub"):
+                sign = 1 if mn == "add" else -1
+                dst, src = ops
+                if src.type != X86_OP_IMM:
+                    continue
+                imm = int(src.imm) & (1 << 64) - 1
+                if dst.type == X86_OP_REG:
+                    c = _canon_reg(md.reg_name(dst.reg))
+                    if not c:
+                        continue
+                    st = state.get(c)
+                    if st and st[0] == "val":
+                        w = int(st[3])
+                        mask = (1 << 8 * w) - 1
+                        records.append(("", int(st[2]), w, sign * imm & mask))
+                    elif st and st[0] == "ptr":
+                        state[c] = ("ptr", st[1] + sign * imm)
+                    else:
+                        state[c] = ("ptr", 0)
+                elif dst.type == X86_OP_MEM:
+                    base = md.reg_name(dst.mem.base) if dst.mem.base else "rip"
+                    cb = _canon_reg(base)
+                    if (
+                        base in ("rsp", "rbp", "rip")
+                        or cb in ("rsp", "rbp")
+                        or cb is None
+                    ):
+                        continue
+                    st = state.get(cb)
+                    if not st or st[0] != "ptr":
+                        st = ("ptr", 0)
+                        state[cb] = st
+                    pos = st[1] + dst.mem.disp
+                    w = int(dst.size)
+                    if w in (1, 2, 4):
+                        mask = (1 << 8 * w) - 1
+                        records.append(("", int(pos), w, sign * imm & mask))
+            elif (
+                mn == "xor"
+                and len(ops) == 2
+                and (ops[0].type == X86_OP_REG)
+                and (ops[1].type == X86_OP_REG)
+            ):
+                c = _canon_reg(md.reg_name(ops[0].reg))
+                if c:
+                    state.pop(c, None)
+    except Exception:
+        return None
+    merged: dict[tuple[int, int], int] = {}
+    for _base, pos, w, delta in records:
+        if pos < 0 or w not in (1, 2, 4):
+            return None
+        key = (pos, w)
+        if key in merged and merged[key] != delta:
+            return None
+        merged[key] = delta
+    if not merged:
+        return None
+    items = sorted(merged.items())
+    cur = 0
+    for (off, w), _delta in items:
+        if off != cur:
+            return None
+        cur += w
+    period = cur
+    if period < 2 or period > 256:
+        return None
+    return period, [(off, w, delta) for (off, w), delta in items]
+
+
+def _apply_cipher_ops(enc, period, ops):
+    out = bytearray(enc)
+    n = len(out)
+    for i in range(0, n, period):
+        for off, w, delta in ops:
+            if i + off + w > n:
+                break
+            mod = 1 << 8 * w
+            cur = int.from_bytes(out[i + off : i + off + w], "little")
+            out[i + off : i + off + w] = ((cur + delta) % mod).to_bytes(w, "little")
+    return bytes(out)
+
+
+def _verify_dynamic_body(data, body_off, period, ops):
+    probe_n = max(64, (64 + period - 1) // period * period)
+    if body_off + probe_n > len(data):
+        return None
+    head = _apply_cipher_ops(data[body_off : body_off + probe_n], period, ops)
+    size1, size2, off1, ep1, off2, ep2, total = struct.unpack_from("<7I", head, 0)
+    if total < 4096 or total > 67108864:
+        return None
+    enc_len = (total + period - 1) // period * period
+    if body_off + enc_len > len(data):
+        return None
+    dec = _apply_cipher_ops(data[body_off : body_off + enc_len], period, ops)
+    if len(dec) < total:
+        return None
+    if not 32 <= off1 < total or off1 + size1 > total:
+        return None
+    if not (off2 >= off1 + size1 and off2 + size2 <= total):
+        return None
+    key = dec[28:60]
+    try:
+        blob1 = lznt1_decompress(xor_key(dec[off1 : off1 + size1], key))
+        blob2 = lznt1_decompress(xor_key(dec[off2 : off2 + size2], key))
+    except Exception:
+        return None
+    i1, i2 = (png_pe_info(blob1), png_pe_info(blob2))
+    if not i1 or not i2:
+        return None
+    if i1["machine"] != 332 or i2["machine"] != 34404:
+        return None
+    return {
+        "header": [hex(x) for x in (size1, size2, off1, ep1, off2, ep2, total)],
+        "total_int": total,
+        "key32": key.hex(),
+        "payload32": i1,
+        "payload64": i2,
+        "layer1_sha256": sha256(dec[:total]),
+        "dec": dec[:total],
+        "blob1": blob1,
+        "blob2": blob2,
+        "enc_len": enc_len,
+    }
+
+
+def _find_dynamic_body(data, pe, period, ops):
     secs = pe["sections"]
     if not secs:
         return None
     sec = secs[-1]
     opt = pe["lfanew"] + 24
-    sec_align = u32(data, opt + 32) or 0x1000
+    file_align = u32(data, opt + 36) or 512
+    if file_align < 512 or file_align > 65536 or file_align & file_align - 1:
+        return None
+    sec_end = min(sec["raw"] + sec["rsize"], len(data))
+    start = sec["raw"]
+    rem = start % file_align
+    if rem:
+        start += file_align - rem
+    off = start + file_align
+    while off + 28 <= sec_end:
+        pre = off - file_align
+        head = data[pre : pre + 128]
+        if sum(1 for b in head if b) >= 48 and data[
+            pre + 128 : pre + file_align
+        ] == b"\x00" * (file_align - 128):
+            v = _verify_dynamic_body(data, off, period, ops)
+            if v:
+                return off, v
+        off += file_align
+    return None
+
+
+def _dynamic_detect(data, pe):
+    secs = pe["sections"]
+    if not secs:
+        return None
+    sec = secs[-1]
+    opt = pe["lfanew"] + 24
+    sec_align = u32(data, opt + 32) or 4096
     expected_soi = _align_up(sec["va"] + max(sec["vsize"], 1), sec_align)
     suspicious = (
         sec["name"].startswith("UPX1")
-        or (sec["chars"] & 0xE0000000) == 0xE0000000
+        or sec["chars"] & 3758096384 == 3758096384
         or u32(data, opt + 56) != expected_soi
     )
     if not suspicious:
         return None
-    sec_raw = sec["raw"]
-    inf_end = sec_raw + sec["rsize"]
-    if inf_end > len(data) or sec["rsize"] < 0x10000:
-        return None
     try:
         pv = PEView(data)
         found = find_loader_entry(pv)
+        if not found:
+            return None
+        cipher = _extract_cipher_ops(pv, found)
+        if not cipher:
+            return None
+        period, ops = cipher
+        hit = _find_dynamic_body(data, pe, period, ops)
+        if not hit:
+            return None
     except Exception:
         return None
-    if not found:
-        return None
-    opt = pe["lfanew"] + 24
-    file_align = u32(data, opt + 36) or 0x200
-    if file_align < 0x200 or file_align > 0x10000 or file_align & (file_align - 1):
-        return None
-    start = sec_raw
-    rem = start % file_align
-    if rem:
-        start += file_align - rem
-    off = start
-    body: int | None = None
-    while off + file_align + 0x1000 <= inf_end:
-        head = data[off : off + 0x80]
-        if (
-            sum(1 for b in head if b) >= 48
-            and data[off + 0x80 : off + file_align] == b"\0" * (file_align - 0x80)
-            and sum(1 for b in data[off + file_align : off + file_align + 0x1000] if b)
-            >= 2048
-        ):
-            body = off + file_align
-            break
-        off += file_align
-    if body is None:
-        return None
-    return {
-        "body_file_off": body,
-        "inf_end": inf_end,
-        "loader_start": found["loader_start"],
-        "hook_site": found["hook_site"],
-        "hook_kind": found["hook_kind"],
-    }
+    body_off, v = hit
+    return body_off, v, period, ops
 
 
 def phan_tich(data):
@@ -370,20 +666,30 @@ def phan_tich(data):
             break
     if not hits:
         try:
-            struct_found = _structural_detect(data, pe)
+            dyn = _dynamic_detect(data, pe)
         except Exception:
-            struct_found = None
-        if struct_found:
-            body = struct_found["body_file_off"]
+            dyn = None
+        if dyn:
+            body, v, period, ops = dyn
             res.update(
                 {
                     "verdict": "infected",
                     "error": None,
-                    "variant": "structural-unknown",
-                    "variant_key": "struct",
+                    "variant": "dynamic-%d-byte" % period,
+                    "variant_key": "dyn",
+                    "cipher_period": period,
+                    "cipher_ops": [[o, w, d] for o, w, d in ops],
                     "body_file_off": hex(body),
-                    "body_len": hex(struct_found["inf_end"] - body),
-                    "body_enc_len": hex(struct_found["inf_end"] - body),
+                    "body_len": hex(v["total_int"]),
+                    "body_enc_len": hex(v["enc_len"]),
+                    "layer1_sha256": v["layer1_sha256"],
+                    "header": v["header"],
+                    "key32": v["key32"],
+                    "payload32": v["payload32"],
+                    "payload64": v["payload64"],
+                    "_dec": v["dec"],
+                    "_blob1": v["blob1"],
+                    "_blob2": v["blob2"],
                 }
             )
         return res
@@ -615,22 +921,176 @@ def block_range(pe, start_rva, max_bytes=96):
     return start_rva, last
 
 
+def _cookie_function_start(pe, sec, magic_fo):
+    lo = max(sec["raw"], magic_fo - 80)
+    allowed = {
+        "mov",
+        "movabs",
+        "push",
+        "sub",
+        "add",
+        "lea",
+        "xor",
+        "and",
+        "or",
+        "movzx",
+        "movsx",
+        "movsxd",
+        "cmp",
+        "test",
+        "nop",
+    }
+    first_bytes = {72, 64, 85, 83, 86, 87, 139, 161, 137, 131, 129, 51}
+    valid = []
+    for st in range(lo, magic_fo):
+        if pe.data[st] not in first_bytes:
+            continue
+        cur = st
+        n = 0
+        ok = False
+        rva = sec["va"] + (st - sec["raw"])
+        while cur <= magic_fo and n < 16:
+            dis = list(
+                pe.md.disasm(
+                    pe.data[cur : min(len(pe.data), cur + 15)],
+                    rva + (cur - st),
+                    count=1,
+                )
+            )
+            if not dis:
+                break
+            ins = dis[0]
+            if ins.size <= 0:
+                break
+            if n == 0 and ins.mnemonic not in allowed:
+                break
+            if cur <= magic_fo < cur + ins.size:
+                if ins.mnemonic in ("mov", "movabs", "cmp"):
+                    ok = True
+                break
+            if ins.mnemonic not in allowed:
+                break
+            cur += ins.size
+            n += 1
+        if ok and n >= 2:
+            valid.append(st)
+    if not valid:
+        return None
+    return min(valid)
+
+
 def find_cookie_func(pe):
+    magics = [COOKIE_MAGIC]
+    if pe.is64:
+        magics.insert(0, struct.pack("<Q", 47936899621426))
     for s in pe.sections:
         if not s["chars"] & 536870912 or not s["rsize"]:
             continue
         raw = pe.data[s["raw"] : s["raw"] + s["rsize"]]
-        pos = raw.find(COOKIE_MAGIC)
-        while pos >= 0:
-            rva = s["va"] + pos
-            fo = pe.rva2fo(rva)
-            if fo is not None:
-                win = pe.data[max(0, fo - 64) : fo]
-                idx = win.rfind(b"U\x8b\xec")
-                if idx >= 0:
-                    cand_rva = rva - (len(win) - idx)
-                    return cand_rva
-            pos = raw.find(COOKIE_MAGIC, pos + 1)
+        for magic in magics:
+            pos = raw.find(magic)
+            while pos >= 0:
+                fo = s["raw"] + pos
+                cand_fo = _cookie_function_start(pe, s, fo)
+                if cand_fo is not None:
+                    return s["va"] + (cand_fo - s["raw"])
+                if not pe.is64:
+                    magic_rva = s["va"] + pos
+                    cand = _find_caller_target_near(pe, magic_rva, 80)
+                    if cand is not None:
+                        return cand
+                pos = raw.find(magic, pos + 1)
+    return None
+
+
+def _find_caller_target_near(pe, magic_rva, max_fwd):
+    lo_rva = max(0, magic_rva - max_fwd)
+    hi_rva = magic_rva
+    for sec in pe.sections:
+        if not sec["chars"] & 536870912 or not sec["rsize"]:
+            continue
+        raw = pe.data[sec["raw"] : sec["raw"] + sec["rsize"]]
+        for i in range(len(raw) - 5):
+            if raw[i] not in (232, 233):
+                continue
+            rel = struct.unpack_from("<i", raw, i + 1)[0]
+            src_rva = sec["va"] + i
+            tgt = src_rva + 5 + rel & 4294967295
+            if lo_rva <= tgt <= hi_rva:
+                tfo = pe.rva2fo(tgt)
+                if (
+                    tfo is not None
+                    and tfo < len(pe.data)
+                    and pe.data.find(COOKIE_MAGIC, tfo, min(len(pe.data), tfo + 256))
+                    >= 0
+                ):
+                    return tgt
+    return None
+
+
+def _find_embedded_tls_loader(pe, cb_trace, cb):
+    insns = cb_trace["insns"]
+    for idx, ins in enumerate(insns):
+        if ins.mnemonic != "jmp" or not ins.op_str.startswith("0x"):
+            continue
+        tgt = _target_of_jmp(ins)
+        if tgt is None or tgt == cb or (not pe.is_exec_rva(tgt)):
+            continue
+        tr = trace_loader(pe, tgt)
+        if tr is None:
+            continue
+        block_idx = idx
+        while block_idx > 0:
+            prev = insns[block_idx - 1]
+            cur = insns[block_idx]
+            if prev.address + prev.size != cur.address:
+                break
+            if prev.mnemonic in (
+                "call",
+                "ret",
+                "retf",
+                "jmp",
+            ) or prev.mnemonic.startswith("j"):
+                break
+            block_idx -= 1
+        block_start = insns[block_idx].address
+        loader_trace = trace_loader(pe, block_start) or tr
+        hook_len = 0
+        for li in loader_trace["insns"]:
+            if li.mnemonic == "jmp" and li.address >= block_start:
+                hook_len = li.address + li.size - block_start
+                break
+        epilogue = None
+        for ri, ri_ins in enumerate(insns):
+            if ri_ins.mnemonic != "ret":
+                continue
+            j = ri
+            while j > 0:
+                prev = insns[j - 1]
+                if prev.address + prev.size != insns[j].address:
+                    break
+                if prev.mnemonic in ("pop", "leave") or (
+                    prev.mnemonic in ("add", "sub") and "rsp" in prev.op_str
+                ):
+                    j -= 1
+                else:
+                    break
+            block = insns[j : ri + 1]
+            if all(
+                a.address + a.size == b.address for a, b in itertools.pairwise(block)
+            ):
+                epilogue = b"".join(bytes(a.bytes) for a in block)
+                break
+        if epilogue and hook_len >= len(epilogue) and (hook_len <= 64):
+            return {
+                "loader_start": block_start,
+                "trace": loader_trace,
+                "hook_site": block_start,
+                "hook_kind": "tls_epilogue",
+                "trampoline": [],
+                "epilogue_bytes": epilogue,
+                "hook_len": hook_len,
+            }
     return None
 
 
@@ -660,12 +1120,18 @@ def find_loader_entry(pe):
             continue
         tr = trace_loader(pe, tgt)
         if tr:
+            if kind == "tls_self":
+                special = _find_embedded_tls_loader(pe, tr, tgt)
+                if special:
+                    return special
             return {
                 "loader_start": tgt,
                 "trace": tr,
                 "hook_site": site,
                 "hook_kind": kind,
                 "trampoline": [],
+                "epilogue_bytes": b"",
+                "hook_len": 0,
             }
         inner = linear_calls(pe, tgt, 48)
         for _isite, itgt in inner:
@@ -678,6 +1144,8 @@ def find_loader_entry(pe):
                     "hook_site": site,
                     "hook_kind": kind,
                     "trampoline": [trange],
+                    "epilogue_bytes": b"",
+                    "hook_len": 0,
                 }
     return None
 
@@ -726,7 +1194,7 @@ def _find_cave_block_at(pe, ts, src_rva):
             if ins.mnemonic.startswith("j") and ins.mnemonic != "jmp":
                 break
             cur = ins.address + ins.size
-        if not bad and seen_src and end_rva is not None:
+        if not bad and seen_src and (end_rva is not None):
             return ts["va"] + (start_fo - ts["raw"]), end_rva
     return None
 
@@ -738,7 +1206,7 @@ def _fill_for_range(data, fo_start, fo_end, sec_raw, sec_raw_end):
         before
         and after
         and all(b == before[-1] for b in before[-4:])
-        and before[-1] == after[0]
+        and (before[-1] == after[0])
     ):
         return before[-1]
     if after and all(b == 204 for b in after[:4]):
@@ -761,11 +1229,13 @@ def _pe_checksum(data, checksum_off):
     b[checksum_off : checksum_off + 4] = b"\x00\x00\x00\x00"
     if len(b) & 1:
         b.append(0)
+    mv = memoryview(b)
+    step = 1 << 20
     s = 0
-    for i in range(0, len(b), 2):
-        s += b[i] | b[i + 1] << 8
+    for start in range(0, len(b), step):
+        s += sum(mv[start : start + step].cast("H"))
+    while s >> 16:
         s = (s & 65535) + (s >> 16)
-    s = (s & 65535) + (s >> 16)
     return s + len(b) & 4294967295
 
 
@@ -790,7 +1260,17 @@ def _restore_section_and_cut(out, pe, r, info):
     if inf_end > len(out) or inf_end <= old_raw_off:
         raise ValueError("vung infection vuot file")
     removed = inf_end - old_raw_off
+    dyn_insert = r.get("variant_key") == "dyn"
     sh = opt + opt_size + (nsec - 1) * 40
+    cur_vsize = struct.unpack_from("<I", out, sh + 8)[0]
+    if dyn_insert:
+        if cur_vsize < removed:
+            raise ValueError("VirtualSize section cuoi khong hop le: %#x" % cur_vsize)
+        orig_vsize = cur_vsize - removed
+        if orig_vsize <= 0:
+            orig_vsize = old_raw
+    else:
+        orig_vsize = old_raw
     cur_name = bytes(out[sh : sh + 8])
     if cur_name.startswith(b"UPX1"):
         if len(cur_name) > 5 and cur_name[5:6] == b"c":
@@ -800,7 +1280,7 @@ def _restore_section_and_cut(out, pe, r, info):
     else:
         orig_name = cur_name
         if cur_name.startswith(b".rsrc"):
-            is64_dir = struct.unpack_from("<H", out, opt)[0] == 0x20B
+            is64_dir = struct.unpack_from("<H", out, opt)[0] == 523
             dd_dir = opt + (112 if is64_dir else 96)
             rel_rva, _rel_sz = struct.unpack_from("<II", out, dd_dir + 5 * 8)
             if rel_rva and sec["va"] <= rel_rva < sec["va"] + max(
@@ -808,7 +1288,7 @@ def _restore_section_and_cut(out, pe, r, info):
             ):
                 orig_name = b".reloc\x00\x00"
     out[sh : sh + 8] = orig_name
-    out[sh + 8 : sh + 12] = struct.pack("<I", old_raw)
+    out[sh + 8 : sh + 12] = struct.pack("<I", orig_vsize)
     out[sh + 16 : sh + 20] = struct.pack("<I", old_raw)
     if orig_name.startswith(b".reloc"):
         chars = 1107296320
@@ -818,7 +1298,7 @@ def _restore_section_and_cut(out, pe, r, info):
         chars = struct.unpack_from("<I", out, sh + 36)[0]
     out[sh + 36 : sh + 40] = struct.pack("<I", chars)
     sec_align = struct.unpack_from("<I", out, opt + 32)[0] or 4096
-    size_of_image = _align_up(sec["va"] + old_raw, sec_align)
+    size_of_image = _align_up(sec["va"] + max(orig_vsize, 1), sec_align)
     struct.pack_into("<I", out, opt + 56, size_of_image)
     is64 = struct.unpack_from("<H", out, opt)[0] == 523
     dd = opt + (112 if is64 else 96)
@@ -835,18 +1315,102 @@ def _restore_section_and_cut(out, pe, r, info):
     cksum_off = opt + 64
     if struct.unpack_from("<I", new_out, cksum_off)[0] != 0:
         struct.pack_into("<I", new_out, cksum_off, _pe_checksum(new_out, cksum_off))
+    pe_after = pe_sections(bytes(new_out))
+    last_after = pe_after["sections"][-1]
+    if (
+        last_after["raw"] != sec_raw
+        or last_after["rsize"] != old_raw
+        or last_after["vsize"] != orig_vsize
+    ):
+        raise ValueError("header section cuoi sau khi phuc hoi khong khop")
     info.update(
         {
             "section_cu": orig_name.rstrip(b"\x00").decode("latin1"),
             "old_raw_size": hex(old_raw),
+            "old_vsize": hex(orig_vsize),
             "cat_bo_byte": removed,
             "file_off_cat": [hex(old_raw_off), hex(inf_end)],
             "size_of_image_moi": hex(size_of_image),
             "file_size_sau": len(new_out),
             "overlay_con_lai": max(0, len(new_out) - (sec_raw + old_raw)),
+            "kieu_ghi": "chen" if dyn_insert else "ghi_de",
         }
     )
     return new_out
+
+
+def _resolve_ep_jmp(pe, data, site, fo_site):
+    if pe.is64:
+        window = data[fo_site + 5 : fo_site + 5 + 256]
+        for i in range(len(window) - 5):
+            if window[i : i + 3] == b"H\x83\xc4":
+                imm = window[i + 3]
+                popop = window[i + 4]
+                if popop in (88, 89, 90, 91, 92, 93, 94, 95) and window[i + 5] == 195:
+                    prologue = bytes([popop - 8]) + b"H\x83\xec" + bytes([imm])
+                    if len(prologue) == 5:
+                        return site, prologue
+                if (
+                    window[i : i + 6] == b"H\x81\xc4"
+                    and window[i + 6] in (88, 89, 90, 91, 92, 93, 94, 95)
+                    and (window[i + 7] == 195)
+                ):
+                    pass
+        return None, None
+    window = data[fo_site : fo_site + 72]
+    for i in range(5, min(len(window) - 4, 64)):
+        if window[i : i + 3] == b"SVW" and window[i + 3 : i + 4] == b"\xb8":
+            start = i
+            if i > 0 and window[i - 1] in (80, 81, 82, 83, 84, 85, 86, 87):
+                start = i - 1
+            if start >= 5:
+                return site + start, None
+    for delta in range(5, min(len(window) - 8, 64)):
+        if window[delta] in (0, 204, 144):
+            continue
+        start_rva = site + delta
+        insns = list(
+            pe.md.disasm(data[fo_site + delta : fo_site + delta + 32], start_rva)
+        )
+        if len(insns) < 4:
+            continue
+        if insns[0].mnemonic not in ("push", "sub", "lea", "mov"):
+            continue
+        bad = False
+        for ins in insns[:6]:
+            if ins.mnemonic in (
+                "int3",
+                "ud2",
+                "hlt",
+                "ret",
+                "retf",
+                "in",
+                "out",
+                "std",
+            ):
+                bad = True
+                break
+            if ins.mnemonic.startswith("j") and ins.op_str.startswith("0x"):
+                try:
+                    tgt = int(ins.op_str, 16)
+                except Exception:
+                    bad = True
+                    break
+                if tgt <= start_rva:
+                    bad = True
+                    break
+            if ins.mnemonic == "call" and ins.op_str.startswith("0x"):
+                try:
+                    tgt = int(ins.op_str, 16)
+                except Exception:
+                    bad = True
+                    break
+                if tgt < 0 or tgt > 268435456:
+                    bad = True
+                    break
+        if not bad:
+            return start_rva, None
+    return None, None
 
 
 def khu_file_bytes(data):
@@ -862,6 +1426,7 @@ def khu_file_bytes(data):
     out = bytearray(data)
     info = {
         "variant": r.get("variant"),
+        "variant_key": r.get("variant_key"),
         "body_file_off": r.get("body_file_off"),
         "body_len": r.get("body_len"),
         "loader_start": hex(found["loader_start"]),
@@ -931,7 +1496,7 @@ def khu_file_bytes(data):
                     continue
                 if hook_fo is not None and fa <= hook_fo < fb:
                     continue
-                if any(a <= fa < b for a, b in runs):
+                if any((a <= fa < b for a, b in runs)):
                     continue
                 runs = _merge_ranges([*runs, (fa, fb + 1)])
                 extra_blocks.append((hex(bstart_rva), hex(bend_rva)))
@@ -959,23 +1524,60 @@ def khu_file_bytes(data):
     if fo_site is None or fo_site + 5 > len(out):
         raise ValueError("hook site khong hop le: %#x" % site)
     cookie = find_cookie_func(pe)
-    if found["hook_kind"] == "ep_jmp":
+    if cookie is not None:
+        if pe.is64:
+            if not (
+                data[max(0, fo_site - 4) : fo_site] == b"H\x83\xec("
+                and data[fo_site + 5 : fo_site + 9] == b"H\x83\xc4("
+            ):
+                cookie = None
+        else:
+            nxt = data[fo_site + 5 : fo_site + 8]
+            if not (nxt[:1] == b"\xe9" or nxt == b"\xc2\x00\x00"):
+                cookie = None
+    hk = found["hook_kind"]
+    if hk == "ep_jmp":
         if data[fo_site] != 233:
             raise ValueError("hook site khong phai jmp rel32: %#x" % site)
-        out[fo_site : fo_site + 5] = b"\x90" * 5
+        orig_ep, prologue = _resolve_ep_jmp(pe, data, site, fo_site)
+        if orig_ep is None:
+            raise ValueError(
+                "khong xac dinh duoc entry point goc cua hook jmp: %#x" % site
+            )
+        if prologue:
+            if fo_site + len(prologue) > len(out):
+                raise ValueError("prologue entry point vuot file")
+            out[fo_site : fo_site + len(prologue)] = prologue
+            info["prologue_ep"] = prologue.hex()
+        else:
+            out[fo_site : fo_site + 5] = b"\x90" * 5
+            struct.pack_into("<I", out, pe.opt + 16, orig_ep)
+            info["entry_point_goc"] = hex(orig_ep)
         info["da_sua_hook"] = True
-    elif found["hook_kind"] == "ep_call" and cookie is not None:
+    elif hk == "tls_epilogue":
+        epi = found["epilogue_bytes"] or b""
+        hlen = int(found["hook_len"] or 0)
+        if not epi or hlen < len(epi) or hlen > 64 or (fo_site + hlen > len(out)):
+            raise ValueError("khong du thong tin khoi phuc TLS callback: %#x" % site)
+        out[fo_site : fo_site + len(epi)] = epi
+        if hlen > len(epi):
+            out[fo_site + len(epi) : fo_site + hlen] = b"\xcc" * (hlen - len(epi))
+        info["epilogue_tls"] = epi.hex()
+        info["da_sua_hook"] = True
+    elif hk in ("ep_call", "tls_call") and cookie is not None:
         if data[fo_site] != 232:
             raise ValueError("hook site khong phai call rel32: %#x" % site)
         rel = cookie - (site + 5)
         out[fo_site + 1 : fo_site + 5] = struct.pack("<i", rel)
         info["cookie_func"] = hex(cookie)
         info["da_sua_hook"] = True
-    else:
+    elif hk in ("ep_call", "tls_call"):
         if data[fo_site] != 232:
             raise ValueError("hook site khong phai call rel32: %#x" % site)
         out[fo_site : fo_site + 5] = b"\x90" * 5
         info["da_sua_hook"] = True
+    else:
+        raise ValueError("hook kind khong ho tro: %s @ %#x" % (hk, site))
     out = _restore_section_and_cut(out, pe, r, info)
     rr = phan_tich(bytes(out))
     if rr["verdict"] != "clean":
@@ -983,6 +1585,18 @@ def khu_file_bytes(data):
             "sau khi khu van con %s: %s"
             % (rr["verdict"], rr.get("variant") or rr.get("error"))
         )
+    pe_chk = pe_sections(bytes(out))
+    if len(pe_chk["sections"]) != len(pe.sections):
+        raise ValueError("so section sau khi khu khong khop")
+    last_chk = pe_chk["sections"][-1]
+    if last_chk["raw"] != pe.sections[-1]["raw"]:
+        raise ValueError("section cuoi sau khi khu khong hop le")
+    if hk == "tls_epilogue":
+        epi = found["epilogue_bytes"] or b""
+        if bytes(out[fo_site : fo_site + len(epi)]) != epi:
+            raise ValueError("TLS callback epilogue chua duoc khoi phuc")
+    if hk == "ep_jmp" and data[fo_site] != 233:
+        raise ValueError("hook site khong phai jmp rel32")
     info["sha256_truoc"] = sha256(data)
     info["sha256_sau"] = sha256(bytes(out))
     return bytes(out), info
@@ -1020,7 +1634,7 @@ def pick_quarantine_dir() -> tuple[str, bool]:
     k32 = ctypes.windll.kernel32
     mask = k32.GetLogicalDrives()
     for i in range(26):
-        if not mask & (1 << i):
+        if not mask & 1 << i:
             continue
         letter = chr(ord("A") + i)
         if letter.upper() == "C":
@@ -1143,6 +1757,24 @@ def reconfigure_output() -> None:
 def _classify_rescue(info: dict[str, Any]) -> tuple[str, str]:
     overlay = int(info.get("overlay_con_lai") or 0)
     removed = int(info.get("cat_bo_byte") or 0)
+    if info.get("hook_kind") in ("ep_call", "tls_call") and (
+        not info.get("cookie_func")
+    ):
+        return (
+            "KHONG",
+            "da khu virus nhung khong xac dinh duoc ham dich goc cua call hook (khong phai __security_init_cookie), da NOP call; khong dam bao file chay binh thuong",
+        )
+    if info.get("variant_key") == "dyn":
+        if overlay:
+            return (
+                "CO",
+                "da khu thanh cong, cat block virus chen vao section cuoi; du lieu goc va overlay (%d byte) con nguyen"
+                % overlay,
+            )
+        return (
+            "CO",
+            "da khu thanh cong, cat block virus chen vao section cuoi; du lieu goc con nguyen",
+        )
     if overlay == 0:
         return "CO", "da khu thanh cong, khong co overlay bi ghi de"
     return (
@@ -1161,7 +1793,7 @@ def main():
             file=sys.stderr,
         )
         return 2
-    if argv and not os.path.exists(argv[0]):
+    if argv and (not os.path.exists(argv[0])):
         print("[!] Duong dan khong ton tai: %s" % argv[0], file=sys.stderr)
         return 2
     roots = [argv[0]] if argv else list_all_drives()

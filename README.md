@@ -68,6 +68,14 @@ uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_2
 
 ## What it does
 
+- Detects the static MTB/Expiros variants and the newer random-parameter variant by extracting the
+  cipher transform from the loader stub, verifying the decrypted body header and payload, and locating
+  the exact injected body offset without relying on a `structural-unknown` heuristic.
+- Restores the original size of the last section (including `VirtualSize`), cuts the inserted virus
+  block, and keeps any original overlay bytes intact.
+- Restores the entry/TLS hook: `__security_init_cookie` calls are rebuilt, TLS/epilogue and EP jump
+  hooks are restored from the original code layout. If the original call target cannot be identified,
+  the file is still cleaned but reported as `co_the_chay=KHONG`.
 - Copies every infected original to `MTB_Quarantine` on the first available non-C drive
   (for example `D:\MTB_Quarantine`), using `.infected` extension so security tools do not
   scan/block it. Duplicate names become `name.exe.1.infected`, `name.exe.2.infected`, etc.
@@ -76,8 +84,12 @@ uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_2
 - Removes the loader, hook code and encrypted body.
 - Restores the last section name, flags, sizes, `SizeOfImage`, certificate directory and checksum.
 - Cuts the injected payload region and restores the original overlay alignment.
-- Writes the cleaned file atomically, then re-runs detection and verifies the written bytes.
+- Writes the cleaned file atomically, then re-runs detection, checks the restored section header and
+  hook site, and verifies the written bytes.
 - Prints one console line per infected file with `[THANH CONG]`/`[THAT BAI]`, `co_the_chay=CO/KHONG`, reason, quarantine copy and SHA-256.
+  `co_the_chay=CO` means the original image/overlay bytes were preserved and the hook was verified;
+  `co_the_chay=KHONG` means virus bytes were removed but the host executable cannot be guaranteed to run
+  (for example an unknown original call target at the hook site).
 - Writes the same per-file results plus summary to `rescue_report_YYYYmmdd_HHMMSS.txt` in the quarantine folder.
 - Does not create a second backup in the source folder; failed, unreadable, or quarantine-copy-failed files are left untouched and reported.
 - Skips `.infected`, `.nhiem`, `.khu_tmp` and known backup suffixes.
