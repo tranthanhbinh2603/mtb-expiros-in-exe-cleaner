@@ -119,9 +119,14 @@ uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_2
   the exact injected body offset without relying on a `structural-unknown` heuristic.
 - Restores the original size of the last section (including `VirtualSize`), cuts the inserted virus
   block, and keeps any original overlay bytes intact.
-- Restores the entry/TLS hook: `__security_init_cookie` calls are rebuilt, TLS/epilogue and EP jump
-  hooks are restored from the original code layout. If the original call target cannot be identified,
-  the file is still cleaned but reported as `co_the_chay=KHONG`.
+- Restores the entry/TLS hook and import-thunk hooks (`jmp [IAT]` redirected to scattered `.text`
+  code caves, for example the `_initterm` or `memset` thunk): `__security_init_cookie` calls are
+  rebuilt, TLS/epilogue and EP jump hooks are restored from the original code layout, and import
+  thunks are rebuilt from the matching IAT slot (`ff 25 <disp32>`). If the original call target
+  cannot be identified, the file is still cleaned but reported as `co_the_chay=KHONG`.
+- Detects the 38-byte block add/sub dynamic loader variant (both in-place and copy-to-buffer
+  decryptors), restores the exact last-section `VirtualSize` from the preserved `.reloc` data and
+  verifies the header checksum when the original certificate table is intact.
 - Copies every infected original to `MTB_Quarantine` on the first available non-C drive
   (for example `D:\MTB_Quarantine`), or to the folder passed with `--quarantine`, using `.infected`
   extension so security tools do not
