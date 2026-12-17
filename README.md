@@ -19,7 +19,7 @@ https://github.com/tranthanhbinh2603/mtb-expiros-in-exe-cleaner/releases/latest/
 
 ## Usage
 
-The tool accepts at most one argument: a folder (or a single file) to scan. If omitted, it scans
+Default mode accepts at most one argument: a folder (or a single file) to scan. If omitted, it scans
 all fixed and removable drives. Both EXEs request Administrator via UAC; when run from source on a
 non-admin console they relaunch themselves elevated. The elevated process also enables
 backup/restore/take-ownership/debug token privileges and, on `Permission denied`, repairs the target
@@ -34,13 +34,23 @@ or stop its service first.
 
 # Scan all fixed/removable drives
 .\MTB-Expiros-In-Exe-Cleaner.exe
+
+# Extract-only mode: copy infected .exe files to a folder without cleaning or modifying the source
+.\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads" "E:\MTB_Samples"
 ```
+
+Extract-only mode scans only `.exe` files, leaves every source file untouched and writes each infected
+sample with its original `.exe` name into the destination folder (`name.1.exe`, `name.2.exe`, ... on
+name collisions). It verifies the copied bytes by SHA-256, writes `extract_report_*.txt` into the
+destination folder, and rejects a destination folder located inside the source folder. Use it to
+collect infected executable samples without running the cleaner on the source tree.
 
 From source:
 
 ```powershell
 uv sync
 uv run python mtb_expiros_in_exe_cleaner.py "D:\Downloads"
+uv run python mtb_expiros_in_exe_cleaner.py --extract-only "D:\Downloads" "E:\MTB_Samples"
 ```
 
 ## Restore original files from quarantine report
@@ -92,6 +102,9 @@ uv run python restore_from_report.py "E:\MTB_Quarantine\rescue_report_20261216_2
 - Cuts the injected payload region and restores the original overlay alignment.
 - Writes the cleaned file atomically, then re-runs detection, checks the restored section header and
   hook site, and verifies the written bytes.
+- Extract-only mode (`--extract-only <source> <dest>`) copies infected `.exe` files with their
+  original bytes into `<dest>` without cleaning; prints `[DA TRICH XUAT]` per copied file and
+  `[=] XONG ... (che do chi trich xuat, khong khu)` summary.
 - Prints one console line per infected file with `[THANH CONG]`/`[THAT BAI]`, `co_the_chay=CO/KHONG`, reason, quarantine copy and SHA-256.
   `co_the_chay=CO` means the original image/overlay bytes were preserved and the hook was verified;
   `co_the_chay=KHONG` means virus bytes were removed but the host executable cannot be guaranteed to run

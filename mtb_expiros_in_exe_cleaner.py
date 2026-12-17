@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 MAX_FILE_MB = 512
 SKIP_DIR_NAMES = {"$recycle.bin", "system volume information"}
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
@@ -1681,6 +1681,38 @@ def save_quarantine(qdir: str, src_path: str, data: bytes) -> str:
         n += 1
 
 
+def save_extracted_sample(dest_dir: str, src_path: str, data: bytes) -> str:
+    base = os.path.basename(src_path)
+    stem, ext = os.path.splitext(base)
+    if not ext:
+        ext = ".exe"
+    n = 0
+    while True:
+        name = base if n == 0 else "%s.%d%s" % (stem, n, ext)
+        cand = os.path.join(dest_dir, name)
+        if os.path.exists(cand):
+            n += 1
+            continue
+        created = False
+        try:
+            with open(cand, "xb") as f:
+                created = True
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            return cand
+        except FileExistsError:
+            n += 1
+            continue
+        except Exception:
+            if created:
+                try:
+                    os.remove(cand)
+                except Exception:
+                    pass
+            raise
+
+
 def iter_files(roots, exts):
     seen = set()
     for root in roots:
@@ -1999,27 +2031,88 @@ def main():
     enable_privileges()
     reconfigure_output()
     argv = sys.argv[1:]
-    if len(argv) > 1:
+    extract_only = False
+    extract_dir: str | None = None
+    quarantine_dir = ""
+    source_arg: str | None
+    if argv and argv[0] == "--extract-only":
+        if len(argv) != 3:
+            print(
+                "Dung: python %s --extract-only <folder_hoac_file> <thu_muc_trich_xuat>"
+                % os.path.basename(sys.argv[0]),
+                file=sys.stderr,
+            )
+            return 2
+        extract_only = True
+        source_arg = argv[1]
+        extract_dir = argv[2]
+    elif len(argv) > 1:
         print(
-            "Dung: python %s [folder_hoac_file]" % os.path.basename(sys.argv[0]),
+            "Dung: python %s [folder_hoac_file]\n"
+            "      python %s --extract-only <folder_hoac_file> <thu_muc_trich_xuat>"
+            % (os.path.basename(sys.argv[0]), os.path.basename(sys.argv[0])),
             file=sys.stderr,
         )
         return 2
-    if argv and (not os.path.exists(argv[0])):
-        print("[!] Duong dan khong ton tai: %s" % argv[0], file=sys.stderr)
+    else:
+        source_arg = argv[0] if argv else None
+    if source_arg is not None and not os.path.exists(source_arg):
+        print("[!] Duong dan khong ton tai: %s" % source_arg, file=sys.stderr)
         return 2
-    roots = [argv[0]] if argv else list_all_drives()
+    if extract_only:
+        if extract_dir is None:
+            return 2
+        if os.path.isfile(extract_dir):
+            print(
+                "[!] Thu muc trich xuat dang la mot file: %s" % extract_dir,
+                file=sys.stderr,
+            )
+            return 2
+        if source_arg is not None and os.path.isdir(source_arg):
+            src_real = os.path.normcase(os.path.realpath(source_arg))
+            dst_real = os.path.normcase(os.path.realpath(extract_dir))
+            try:
+                in_source = os.path.commonpath([src_real, dst_real]) == src_real
+            except ValueError:
+                in_source = False
+            if in_source:
+                print(
+                    "[!] Thu muc trich xuat khong duoc nam trong thu muc nguon: %s"
+                    % extract_dir,
+                    file=sys.stderr,
+                )
+                return 2
+        try:
+            os.makedirs(extract_dir, exist_ok=True)
+        except Exception as e:
+            print(
+                "[!] Khong tao duoc thu muc trich xuat: %s (%s)" % (extract_dir, e),
+                file=sys.stderr,
+            )
+            return 2
+        roots = [source_arg] if source_arg is not None else list_all_drives()
+        report_dir = extract_dir
+        report_prefix = "extract_report"
+    else:
+        roots = [source_arg] if source_arg is not None else list_all_drives()
+        quarantine_dir = pick_quarantine_dir()[0]
+        report_dir = quarantine_dir
+        report_prefix = "rescue_report"
     if not roots:
         print("[!] Khong tim thay o dia nao de quet.", file=sys.stderr)
         return 2
     max_bytes = MAX_FILE_MB * 1024 * 1024
-    quarantine_dir = pick_quarantine_dir()[0]
     report_path = os.path.join(
-        quarantine_dir, "rescue_report_%s.txt" % time.strftime("%Y%m%d_%H%M%S")
+        report_dir, "%s_%s.txt" % (report_prefix, time.strftime("%Y%m%d_%H%M%S"))
     )
     try:
         with open(report_path, "w", encoding="utf-8") as rf:
-            rf.write("MTB/Expiros rescue report\n")
+            if extract_only:
+                rf.write("MTB/Expiros extract-only report\n")
+                rf.write("Che do: chi trich xuat file .exe nhiem, khong khu\n")
+                rf.write("Thu muc dich: %s\n" % extract_dir)
+            else:
+                rf.write("MTB/Expiros rescue report\n")
             rf.write("Thoi gian: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
             rf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
     except Exception as e:
@@ -2034,9 +2127,10 @@ def main():
             print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
 
     n_seen = n_read = n_inf = n_clean = n_suspect = n_skip_big = n_err = 0
-    n_run_ok = n_run_no = 0
+    n_run_ok = n_run_no = n_extracted = 0
     t0 = time.time()
-    for p in iter_files(roots, DEFAULT_EXTS):
+    scan_exts = (".exe",) if extract_only else DEFAULT_EXTS
+    for p in iter_files(roots, scan_exts):
         n_seen += 1
         try:
             size = os.path.getsize(p)
@@ -2051,6 +2145,8 @@ def main():
                 with open(p, "rb") as f:
                     data = f.read()
             except PermissionError:
+                if extract_only:
+                    raise
                 fix_file_access(p)
                 with open(p, "rb") as f:
                     data = f.read()
@@ -2073,6 +2169,27 @@ def main():
             continue
         n_inf += 1
         sha = sha256(data)
+        if extract_only:
+            try:
+                if extract_dir is None:
+                    raise ValueError("thieu thu muc trich xuat")
+                out_path = save_extracted_sample(extract_dir, p, data)
+                with open(out_path, "rb") as f:
+                    copied = f.read()
+                if sha256(copied) != sha or len(copied) != len(data):
+                    raise ValueError("byte sau khi copy khong khop")
+                n_extracted += 1
+                report_line(
+                    "[DA TRICH XUAT] %s | dich=%s | variant=%s | sha256=%s | size=%d"
+                    % (p, out_path, r.get("variant"), sha, len(data))
+                )
+            except Exception as e:
+                n_err += 1
+                report_line(
+                    "[THAT BAI] %s | ly_do=khong copy duoc file nhiem vao thu muc trich xuat: %s | variant=%s | sha_truoc=%s"
+                    % (p, e, r.get("variant"), sha)
+                )
+            continue
         try:
             qpath = save_quarantine(quarantine_dir, p, data)
         except Exception as e:
@@ -2118,24 +2235,41 @@ def main():
                 "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s"
                 % (p, e, r.get("variant"), qpath, sha)
             )
-    n_saved = n_clean
-    n_failed = n_inf - n_clean
-    report_line(
-        "\n[=] XONG sau %.1fs: gap=%d doc=%d nhiem=%d thanh_cong=%d that_bai=%d co_the_chay_CO=%d co_the_chay_KHONG=%d suspect=%d bo_qua_lon=%d loi=%d"
-        % (
-            time.time() - t0,
-            n_seen,
-            n_read,
-            n_inf,
-            n_saved,
-            n_failed,
-            n_run_ok,
-            n_run_no,
-            n_suspect,
-            n_skip_big,
-            n_err,
+    if extract_only:
+        n_failed = n_inf - n_extracted
+        report_line(
+            "\n[=] XONG sau %.1fs (che do chi trich xuat, khong khu): gap=%d doc=%d nhiem=%d da_trich_xuat=%d that_bai=%d suspect=%d bo_qua_lon=%d loi=%d"
+            % (
+                time.time() - t0,
+                n_seen,
+                n_read,
+                n_inf,
+                n_extracted,
+                n_failed,
+                n_suspect,
+                n_skip_big,
+                n_err,
+            )
         )
-    )
+    else:
+        n_saved = n_clean
+        n_failed = n_inf - n_clean
+        report_line(
+            "\n[=] XONG sau %.1fs: gap=%d doc=%d nhiem=%d thanh_cong=%d that_bai=%d co_the_chay_CO=%d co_the_chay_KHONG=%d suspect=%d bo_qua_lon=%d loi=%d"
+            % (
+                time.time() - t0,
+                n_seen,
+                n_read,
+                n_inf,
+                n_saved,
+                n_failed,
+                n_run_ok,
+                n_run_no,
+                n_suspect,
+                n_skip_big,
+                n_err,
+            )
+        )
     print("[i] Bao cao txt: %s" % report_path, flush=True)
     return 0 if n_err == 0 else 1
 
