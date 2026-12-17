@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -2351,7 +2351,67 @@ def _classify_rescue(info: dict[str, Any]) -> tuple[str, str]:
     )
 
 
+def print_usage(stream: Any = None) -> None:
+    if stream is None:
+        stream = sys.stdout
+    exe = os.path.basename(sys.argv[0])
+    print(
+        "MTB Expiros In-EXE Cleaner v%s\n"
+        "\n"
+        "Cach dung:\n"
+        "  %s [folder_hoac_file] [--quarantine <thu_muc>]\n"
+        "  %s --quarantine <thu_muc>\n"
+        "  %s --extract-only [folder_hoac_file] [thu_muc_dich]\n"
+        "  %s --extract-only [folder_hoac_file] --quarantine <thu_muc_dich>\n"
+        "  %s -h | --help\n"
+        "\n"
+        "Che do:\n"
+        "  (mac dinh)        Quet va khu file nhiem tai cho. Khong truyen nguon thi quet\n"
+        "                    tat ca o dia co dinh/removable. Backup .infected va\n"
+        "                    rescue_report_*.txt duoc luu vao thu muc quarantine.\n"
+        "  --extract-only    Chi quet file .exe nhiem, khong khu nguon; copy mau voi ten\n"
+        "                    goc vao thu muc dich va ghi extract_report_*.txt.\n"
+        "\n"
+        "Tuy chon:\n"
+        "  --quarantine, --out, --dest, -q, -o <thu_muc>\n"
+        "                    Thu muc quarantine/dich (ho tro ca dang --quarantine=<thu_muc>).\n"
+        "                    Mac dinh: <o khac C>:\\MTB_Quarantine, fallback C:\\MTB_Quarantine.\n"
+        "  -h, --help        In huong dan su dung nay roi thoat.\n"
+        "\n"
+        "Vi du:\n"
+        "  %s\n"
+        '  %s "C:\\Windows\\System32" --quarantine "E:\\MTB_Quarantine"\n'
+        '  %s --quarantine="E:\\MTB_Quarantine"\n'
+        '  %s --extract-only --quarantine "E:\\MTB_Samples"\n'
+        '  %s --extract-only "D:\\Downloads" "E:\\MTB_Samples"\n'
+        "  %s --help\n"
+        "\n"
+        "Exit code: 0 = hoan tat khong loi; 1 = con file khong doc duoc/that bai; 2 = sai tham so.\n"
+        % (
+            APP_VERSION,
+            exe,
+            exe,
+            exe,
+            exe,
+            exe,
+            exe,
+            exe,
+            exe,
+            exe,
+            exe,
+            exe,
+        ),
+        file=stream,
+        flush=True,
+    )
+
+
 def main():
+    raw_argv = sys.argv[1:]
+    if any(a in ("-h", "--help", "/?") for a in raw_argv):
+        reconfigure_output()
+        print_usage(sys.stdout)
+        return 0
     elevated_code = relaunch_elevated()
     if elevated_code is not None:
         return elevated_code
@@ -2393,21 +2453,14 @@ def main():
                 break
             i += 1
             continue
+        if a.startswith("-"):
+            parse_ok = False
+            break
         source_args.append(a)
         i += 1
     max_source_args = 2 if extract_only and dest_opt is None else 1
     if not parse_ok or len(source_args) > max_source_args:
-        print(
-            "Dung: python %s [folder_hoac_file] [--quarantine <thu_muc_quarantine>]\n"
-            "      python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]\n"
-            "      python %s --extract-only [folder_hoac_file] --quarantine <thu_muc_trich_xuat>"
-            % (
-                os.path.basename(sys.argv[0]),
-                os.path.basename(sys.argv[0]),
-                os.path.basename(sys.argv[0]),
-            ),
-            file=sys.stderr,
-        )
+        print_usage(sys.stderr)
         return 2
     source_arg = source_args[0] if source_args else None
     if extract_only:

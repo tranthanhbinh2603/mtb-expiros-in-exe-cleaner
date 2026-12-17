@@ -30,6 +30,9 @@ driver (for example Malwarebytes Anti-Malware self-protection): disable that pro
 or stop its service first.
 
 ```powershell
+# Print built-in usage/help and exit (also supports /?)
+.\MTB-Expiros-In-Exe-Cleaner.exe --help
+
 # Scan one folder and clean infected files in place
 .\MTB-Expiros-In-Exe-Cleaner.exe "D:\Downloads"
 
