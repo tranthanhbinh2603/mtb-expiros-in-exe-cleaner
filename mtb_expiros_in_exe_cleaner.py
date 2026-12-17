@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -2161,21 +2161,68 @@ def main():
     quarantine_dir = ""
     source_arg: str | None
     if argv and argv[0] == "--extract-only":
-        if len(argv) > 3:
+        extract_only = True
+        source_args: list[str] = []
+        dest_opt: str | None = None
+        parse_ok = True
+        i = 1
+        while i < len(argv):
+            a = argv[i]
+            if a in ("--quarantine", "--out", "--dest", "-q", "-o"):
+                if i + 1 >= len(argv) or dest_opt is not None:
+                    parse_ok = False
+                    break
+                dest_opt = argv[i + 1]
+                if not dest_opt:
+                    parse_ok = False
+                    break
+                i += 2
+                continue
+            opt_prefix = next(
+                (p for p in ("--quarantine=", "--out=", "--dest=") if a.startswith(p)),
+                None,
+            )
+            if opt_prefix is not None:
+                if dest_opt is not None:
+                    parse_ok = False
+                    break
+                dest_opt = a[len(opt_prefix) :]
+                if not dest_opt:
+                    parse_ok = False
+                    break
+                i += 1
+                continue
+            source_args.append(a)
+            i += 1
+        if (
+            not parse_ok
+            or len(source_args) > 2
+            or (dest_opt is not None and len(source_args) > 1)
+        ):
             print(
-                "Dung: python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]"
-                % os.path.basename(sys.argv[0]),
+                "Dung: python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]\n"
+                "      python %s --extract-only [folder_hoac_file] --quarantine <thu_muc_trich_xuat>"
+                % (os.path.basename(sys.argv[0]), os.path.basename(sys.argv[0])),
                 file=sys.stderr,
             )
             return 2
-        extract_only = True
-        source_arg = argv[1] if len(argv) >= 2 else None
-        extract_dir = argv[2] if len(argv) == 3 else None
+        source_arg = source_args[0] if source_args else None
+        if dest_opt is not None:
+            extract_dir = dest_opt
+        elif len(source_args) == 2:
+            extract_dir = source_args[1]
+        else:
+            extract_dir = None
     elif len(argv) > 1:
         print(
             "Dung: python %s [folder_hoac_file]\n"
-            "      python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]"
-            % (os.path.basename(sys.argv[0]), os.path.basename(sys.argv[0])),
+            "      python %s --extract-only [folder_hoac_file] [thu_muc_trich_xuat]\n"
+            "      python %s --extract-only [folder_hoac_file] --quarantine <thu_muc_trich_xuat>"
+            % (
+                os.path.basename(sys.argv[0]),
+                os.path.basename(sys.argv[0]),
+                os.path.basename(sys.argv[0]),
+            ),
             file=sys.stderr,
         )
         return 2

@@ -73,6 +73,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Extract-only smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected extract-only smoke test summary' }
           if (Get-ChildItem -LiteralPath $extractDest -Filter '*.exe' -ErrorAction SilentlyContinue) { throw 'Extract-only copied a clean file' }
+          $extractDestQ = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-extract-q'
+          if (Test-Path -LiteralPath $extractDestQ) { Remove-Item -Recurse -Force -LiteralPath $extractDestQ }
+          $out = & python mtb_expiros_in_exe_cleaner.py --extract-only $work --quarantine $extractDestQ 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "Extract-only --quarantine smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected extract-only --quarantine summary' }
+          if (-not (Test-Path -LiteralPath $extractDestQ)) { throw 'Extract-only --quarantine did not create destination' }
           $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
           if ($before -ne $after) { throw 'Extract-only modified the source file' }
           python -m py_compile mtb_expiros_in_exe_cleaner.py
@@ -174,6 +181,13 @@ jobs:
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE extract-only smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected EXE extract-only summary' }
+          $extractDestQ = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-extract-q'
+          if (Test-Path -LiteralPath $extractDestQ) { Remove-Item -Recurse -Force -LiteralPath $extractDestQ }
+          $out = & $exe --extract-only $work --quarantine $extractDestQ 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "EXE --quarantine smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected EXE --quarantine summary' }
+          if (-not (Test-Path -LiteralPath $extractDestQ)) { throw 'EXE --quarantine did not create destination' }
           Write-Host 'EXE SMOKE TEST OK'
 
       - name: Verify restore EXE and smoke test
@@ -254,10 +268,14 @@ jobs:
             # No extra args: scan all fixed/removable drives, save to default MTB_Quarantine folder
             .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only
 
+            # Scan all fixed/removable drives with an explicit destination folder
+            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only --quarantine "E:\MTB_Samples"
+
             # Optional: source only (uses default MTB_Quarantine folder)
             .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads"
 
-            # Optional: source and explicit destination
+            # Optional: source and explicit destination (named flag or positional)
+            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads" --quarantine "E:\MTB_Samples"
             .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads" "E:\MTB_Samples"
             ```
 
