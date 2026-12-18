@@ -67,7 +67,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected smoke test summary' }
           if (-not (Get-ChildItem -LiteralPath $repo -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Default mode did not write report next to script' }
-          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'Default mode did not write suspicious list next to script' }
+          if (Get-ChildItem -LiteralPath $repo -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue) { throw 'Default mode created suspicious list with no suspects' }
           $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
           if ($before -ne $after) { throw 'Clean file was modified by the scanner' }
 
@@ -90,7 +90,7 @@ jobs:
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected extract-only smoke test summary' }
           if (Get-ChildItem -LiteralPath $extractDest -Filter '*.exe' -ErrorAction SilentlyContinue) { throw 'Extract-only copied a clean file' }
           if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'extract_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Extract-only did not write report in destination' }
-          if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'Extract-only did not write suspicious list in destination' }
+          if (Get-ChildItem -LiteralPath $extractDest -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue) { throw 'Extract-only created suspicious list with no suspects' }
 
           $out = & python mtb_expiros_in_exe_cleaner.py --report-only --path $work 2>&1 | Out-String
           Write-Host $out
@@ -105,7 +105,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Dump-all smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_copy=0' -or $out -notmatch 'pe_hop_le=0') { throw 'Unexpected dump-all smoke test summary' }
           if (-not (Get-ChildItem -LiteralPath $repo -Filter 'dump_all_*.txt' -ErrorAction SilentlyContinue)) { throw 'Dump-all did not write report next to script' }
-          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'Dump-all did not write suspicious list next to script' }
+          if (Get-ChildItem -LiteralPath $repo -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue) { throw 'Dump-all created suspicious list with no suspects' }
 
           $out = & python mtb_expiros_in_exe_cleaner.py $work 2>&1 | Out-String
           if ($LASTEXITCODE -ne 2) { throw "Positional source argument should be rejected with exit 2, got $LASTEXITCODE" }
@@ -188,7 +188,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "EXE smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected EXE smoke test summary' }
           if (-not (Get-ChildItem -LiteralPath $buildDir -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE default mode did not write report next to EXE' }
-          if (-not (Get-ChildItem -LiteralPath $buildDir -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE default mode did not write suspicious list next to EXE' }
+          if (Get-ChildItem -LiteralPath $buildDir -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue) { throw 'EXE default mode created suspicious list with no suspects' }
 
           $quarantineDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-quarantine'
           if (Test-Path -LiteralPath $quarantineDest) { Remove-Item -Recurse -Force -LiteralPath $quarantineDest }
@@ -207,7 +207,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "EXE extract-only smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected EXE extract-only summary' }
           if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'extract_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE extract-only did not write report in destination' }
-          if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE extract-only did not write suspicious list in destination' }
+          if (Get-ChildItem -LiteralPath $extractDest -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue) { throw 'EXE extract-only created suspicious list with no suspects' }
 
           $out = & $exe --report-only --path $work 2>&1 | Out-String
           Write-Host $out
@@ -276,7 +276,7 @@ jobs:
             ```
 
             - `--path` accepts a folder or file and can be repeated. Without `--path`, all fixed/removable drives are scanned.
-            - A suspicious-file list (`suspicious_*.txt`, verdict=suspect) is written on every run.
+            - A suspicious-file list (`suspicious_*.txt`, verdict=suspect) is written only when at least one suspect file is found; no empty file is created.
             - Default mode cleans in place; `.infected` backups are written only when `--quarantine` is supplied.
             - `--report-only` writes reports and does not clean or copy infected files; it rejects `--quarantine`.
             - `--extract-only` requires `--quarantine` and copies infected `.exe` files with original names (`.1`, `.2` on collisions), writing `extract_report_*.txt` and `suspicious_*.txt` to the destination.

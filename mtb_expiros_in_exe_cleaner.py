@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -2590,17 +2590,7 @@ def main():
             rf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
     except Exception as e:
         print("[!] Khong tao duoc bao cao txt: %s" % e, file=sys.stderr, flush=True)
-    try:
-        with open(suspicious_path, "w", encoding="utf-8") as sf:
-            sf.write("Danh sach file nghi van (verdict=suspect)\n")
-            sf.write("Thoi gian: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
-            sf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
-    except Exception as e:
-        print(
-            "[!] Khong tao duoc danh sach nghi van txt: %s" % e,
-            file=sys.stderr,
-            flush=True,
-        )
+    suspicious_created = False
 
     def report_line(msg: str) -> None:
         print(msg, flush=True)
@@ -2611,6 +2601,7 @@ def main():
             print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
 
     def suspicious_line(p: str, rec: dict[str, Any], suffix: str) -> None:
+        nonlocal suspicious_created
         reason = rec.get("error") or "khong xac minh duoc"
         line = "%s | %s%s" % (p, reason, suffix)
         print("[?] SUSPECT: %s" % line, flush=True)
@@ -2620,8 +2611,16 @@ def main():
         except Exception as e:
             print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
         try:
-            with open(suspicious_path, "a", encoding="utf-8") as sf:
-                sf.write(line + "\n")
+            if not suspicious_created:
+                with open(suspicious_path, "w", encoding="utf-8") as sf:
+                    sf.write("Danh sach file nghi van (verdict=suspect)\n")
+                    sf.write("Thoi gian: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+                    sf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
+                    sf.write(line + "\n")
+                suspicious_created = True
+            else:
+                with open(suspicious_path, "a", encoding="utf-8") as sf:
+                    sf.write(line + "\n")
         except Exception as e:
             print(
                 "[!] Khong ghi duoc danh sach nghi van: %s" % e,
@@ -2878,7 +2877,8 @@ def main():
             )
         )
     print("[i] Bao cao txt: %s" % report_path, flush=True)
-    print("[i] Danh sach nghi van txt: %s" % suspicious_path, flush=True)
+    if suspicious_created:
+        print("[i] Danh sach nghi van txt: %s" % suspicious_path, flush=True)
     return 0 if n_err == 0 and n_unread == 0 else 1
 
 

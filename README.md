@@ -4,13 +4,15 @@ Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, 
 
 ## Lưu ý
 - Đây là 1 sản phẩm của AI - có thể sai sót.
-- Không thể cứu 100% các file exe - có file exe sau khi cứu sẽ không chạy được bình thường nữa. Vì payload của virus này đã ăn vào các vị trí nội dung file exe, mà không thể 
+- Không thể cứu 100% các file exe - có file exe sau khi cứu sẽ không chạy được bình thường nữa. Vì payload của virus này đã ăn vào các vị trí nội dung file exe, mà cách thức hoạt động của file này là cắt hoàn toàn payload MTB Expiros trong file.
 
-Các bước lần lượt để sử dụng:
+# Các bước sử dụng
 
 Bước 1: Chạy công cụ để cắt MTB:
 
 - Chạy quét cơ bản để xuất ra danh sách file có thể xoá virus theo bộ nhận diện hiện tại và những file nghi nhiễm nhưng không thể cắt hiện tại
+
+- Nếu có file nghi nhiễm mà tool không thể cắt được, bạn buộc phải chạy dự án 
 
 Single-file Windows tool that scans `.exe`, `.dll`, `.scr`, `.ocx`, `.cpl` files and removes the
 MTB/Expiros PE infector in place. It does not execute scanned files and does not use the
