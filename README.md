@@ -116,7 +116,11 @@ Nếu còn thất bại nữa, bạn sẽ cần phải tải lại dịch vụ m
 
 - Lấy chỉ số của phiên bản trùng với phiên bản đã cài đang có trong máy. Ví dụ bên dưới sẽ chọn Index là 3. Kiểm tra lại xem trùng phiên bản và ngôn ngữ hay chưa: `dism /Get-WimInfo /WimFile:install.wim /Index:3`
 
-- Sau đó thực hiện mount phiên bản đã chọn (đổi vị trí, nếu cần): `dism /Mount-Image /ImageFile:E:\install.wim /Index:3 /MountDir:E:\Mount /ReadOnly`
+- Sau đó thực hiện mount phiên bản đã chọn (đổi vị trí, nếu cần): 
+  ```
+  mkdir E:\Mount
+  dism /Mount-Image /ImageFile:E:\install.wim /Index:3 /MountDir:E:\Mount /ReadOnly
+  ```
 
 - Chép đè file từ bản đã mount vào ổ bị nhiễm: 
 
