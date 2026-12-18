@@ -1,6 +1,6 @@
 # MTB Expiros In-EXE Cleaner
 
-Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, `.scr`, `.ocx`, `.cpl` và kèm theo hướng dẫn sửa chửa hệ điều hành Windows cho máy bị nhiễm.
+Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, `.scr`, `.ocx`, `.cpl` và kèm theo hướng dẫn sửa chữa hệ điều hành Windows cho máy bị nhiễm.
 
 ## Lưu ý
 - Đây là 1 sản phẩm của AI - có thể sai sót.
@@ -36,7 +36,7 @@ MTB-Expiros-In-Exe-Cleaner.exe --extract-only --quarantine E:\MTB_Samples
 MTB-Expiros-In-Exe-Cleaner.exe --dump-all --quarantine E:\MTB_PE
 ```
 
-- Sau đó chạy câu lệnh này để cắt MTB Exporos:
+- Sau đó chạy câu lệnh này để cắt MTB Expiros:
 
   + Nếu bạn không muốn backup file:
   
@@ -74,9 +74,10 @@ Sau đó ngay lập tức cập nhật cơ sở dữ liệu và quét toàn bộ
 Nếu có yêu cầu khử mã độc mà sau khi khởi động:
 - Đọc báo cáo mà thấy dòng không khử được hoặc không xử lý được;
 - Thông báo yêu cầu khử mã độc xuất hiện lại
+
 Thì bắt buộc gửi mẫu về cho mình bằng cách vào lại WinPE và chạy lại câu lệnh lấy file nghi nhiễm mà hệ thống không khử được để cải thiện dự án vì dự án đang còn phát triển. 
 
-Nếu trong quá trình cài báo lỗi **Dịch vụ Microsoft Windows Installer được cài đặt không chính xác hoặo bị hư hỏng** thì chạy lại toàn bộ câu lệnh sau trong CMD quyền admin:
+Nếu trong quá trình cài báo lỗi **Dịch vụ Microsoft Windows Installer được cài đặt không chính xác hoặc bị hư hỏng** thì chạy lại toàn bộ câu lệnh sau trong CMD quyền admin:
 
 ```
 sc create msiserver binPath= "%SystemRoot%\System32\msiexec.exe /V" type= own start= demand error= normal obj= LocalSystem DisplayName= "Windows Installer"
@@ -111,7 +112,7 @@ Nếu còn thất bại nữa, bạn sẽ cần phải tải lại dịch vụ m
 
 - Sau đó bung file ISO ra, mở thư mục sources, lấy file install.wim trong đó và đưa về máy bị nhiễm đang ở trong WinPE.
 
-- Tiếp theo chạy câu lệnh này, thay đường dẫn file Wim thành đường đẫn file trước đó: `dism /Get-WimInfo /WimFile:E:\install.wim`
+- Tiếp theo chạy câu lệnh này, thay đường dẫn file Wim thành đường dẫn file trước đó: `dism /Get-WimInfo /WimFile:E:\install.wim`
 
 - Lấy chỉ số của phiên bản trùng với phiên bản đã cài đang có trong máy. Ví dụ bên dưới sẽ chọn Index là 3. Kiểm tra lại xem trùng phiên bản và ngôn ngữ hay chưa: `dism /Get-WimInfo /WimFile:install.wim /Index:3`
 
@@ -119,10 +120,10 @@ Nếu còn thất bại nữa, bạn sẽ cần phải tải lại dịch vụ m
 
 - Chép đè file từ bản đã mount vào ổ bị nhiễm: 
 
-```
-for %d in (System32 SysWOW64) do takeown /f C:\Windows\%d\msiexec.exe /a & icacls C:\Windows\%d\msiexec.exe /grant *S-1-5-32-544:F & copy /y E:\Mount\Windows\%d\msiexec.exe C:\Windows\%d\msiexec.exe
-dism /Unmount-Image /MountDir:E:\Mount /Discard
-```
+  ```
+  for %d in (System32 SysWOW64) do takeown /f C:\Windows\%d\msiexec.exe /a & icacls C:\Windows\%d\msiexec.exe /grant *S-1-5-32-544:F & copy /y E:\Mount\Windows\%d\msiexec.exe C:\Windows\%d\msiexec.exe
+  dism /Unmount-Image /MountDir:E:\Mount /Discard
+  ```
 
 - Khởi động lại vào Win và nhanh tay (nhắc lại là nhanh tay) làm lại cái khối lệnh khôi phục dịch vụ Windows Installer ở trên. 
 
