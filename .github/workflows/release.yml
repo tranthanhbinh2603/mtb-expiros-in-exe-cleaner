@@ -20,7 +20,6 @@ concurrency:
 
 env:
   EXE_NAME: MTB-Expiros-In-Exe-Cleaner.exe
-  RESTORE_EXE_NAME: MTB-Expiros-Restore-From-Report.exe
 
 jobs:
   build:
@@ -55,64 +54,67 @@ jobs:
       - name: Smoke test source
         shell: pwsh
         run: |
+          $repo = (Get-Location).Path
           $work = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke'
+          if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
           New-Item -ItemType Directory -Force -Path $work | Out-Null
           # Minimal non-PE file with .exe extension: scanner must accept it and leave it untouched.
           [IO.File]::WriteAllBytes((Join-Path $work 'clean.exe'), [byte[]](0x4D, 0x5A, 0x90, 0x00))
           $before = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
-          $out = & python mtb_expiros_in_exe_cleaner.py $work 2>&1 | Out-String
+
+          $out = & python mtb_expiros_in_exe_cleaner.py --path $work 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "Smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected smoke test summary' }
+          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Default mode did not write report next to script' }
+          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'Default mode did not write suspicious list next to script' }
           $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
           if ($before -ne $after) { throw 'Clean file was modified by the scanner' }
+
           $quarantineDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-quarantine'
           if (Test-Path -LiteralPath $quarantineDest) { Remove-Item -Recurse -Force -LiteralPath $quarantineDest }
-          $out = & python mtb_expiros_in_exe_cleaner.py $work --quarantine $quarantineDest 2>&1 | Out-String
+          $out = & python mtb_expiros_in_exe_cleaner.py --path $work --quarantine $quarantineDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "Cleaner --quarantine smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected cleaner --quarantine summary' }
-          if (-not (Get-ChildItem -LiteralPath $quarantineDest -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Cleaner --quarantine did not write report' }
+          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Cleaner --quarantine did not write report next to script' }
+
+          $out = & python mtb_expiros_in_exe_cleaner.py --extract-only --path $work 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 2) { throw "Extract-only without --quarantine should exit 2, got $LASTEXITCODE" }
+
           $extractDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-extract'
           if (Test-Path -LiteralPath $extractDest) { Remove-Item -Recurse -Force -LiteralPath $extractDest }
-          $out = & python mtb_expiros_in_exe_cleaner.py --extract-only $work $extractDest 2>&1 | Out-String
+          $out = & python mtb_expiros_in_exe_cleaner.py --extract-only --path $work --quarantine $extractDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "Extract-only smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected extract-only smoke test summary' }
           if (Get-ChildItem -LiteralPath $extractDest -Filter '*.exe' -ErrorAction SilentlyContinue) { throw 'Extract-only copied a clean file' }
-          $extractDestQ = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-extract-q'
-          if (Test-Path -LiteralPath $extractDestQ) { Remove-Item -Recurse -Force -LiteralPath $extractDestQ }
-          $out = & python mtb_expiros_in_exe_cleaner.py --extract-only $work --quarantine $extractDestQ 2>&1 | Out-String
+          if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'extract_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Extract-only did not write report in destination' }
+          if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'Extract-only did not write suspicious list in destination' }
+
+          $out = & python mtb_expiros_in_exe_cleaner.py --report-only --path $work 2>&1 | Out-String
           Write-Host $out
-          if ($LASTEXITCODE -ne 0) { throw "Extract-only --quarantine smoke test failed with exit code $LASTEXITCODE" }
-          if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected extract-only --quarantine summary' }
-          if (-not (Test-Path -LiteralPath $extractDestQ)) { throw 'Extract-only --quarantine did not create destination' }
+          if ($LASTEXITCODE -ne 0) { throw "Report-only smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'che do chi bao cao' -or $out -notmatch 'nhiem=0') { throw 'Unexpected report-only smoke test summary' }
+          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'report_only_*.txt' -ErrorAction SilentlyContinue)) { throw 'Report-only did not write report next to script' }
+
+          $dumpDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-dump'
+          if (Test-Path -LiteralPath $dumpDest) { Remove-Item -Recurse -Force -LiteralPath $dumpDest }
+          $out = & python mtb_expiros_in_exe_cleaner.py --dump-all --path $work --quarantine $dumpDest 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "Dump-all smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'da_copy=0' -or $out -notmatch 'pe_hop_le=0') { throw 'Unexpected dump-all smoke test summary' }
+          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'dump_all_*.txt' -ErrorAction SilentlyContinue)) { throw 'Dump-all did not write report next to script' }
+          if (-not (Get-ChildItem -LiteralPath $repo -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'Dump-all did not write suspicious list next to script' }
+
+          $out = & python mtb_expiros_in_exe_cleaner.py $work 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 2) { throw "Positional source argument should be rejected with exit 2, got $LASTEXITCODE" }
+
           $after = (Get-FileHash (Join-Path $work 'clean.exe') -Algorithm SHA256).Hash
-          if ($before -ne $after) { throw 'Extract-only modified the source file' }
+          if ($before -ne $after) { throw 'Extract-only/report-only/dump-all modified the source file' }
+          Get-ChildItem -LiteralPath $repo -File | Where-Object { $_.Name -match '^(rescue_report|report_only|dump_all|suspicious)_.*\.txt$' } | Remove-Item -Force
           python -m py_compile mtb_expiros_in_exe_cleaner.py
           Write-Host 'SMOKE TEST OK'
-
-      - name: Build restore EXE (Nuitka onefile)
-        shell: pwsh
-        run: |
-          python -m nuitka `
-            --standalone `
-            --onefile `
-            --zig `
-            --windows-console-mode=force `
-            --windows-uac-admin `
-            --windows-icon-from-ico=assets/app.ico `
-            --windows-company-name=BINH `
-            --windows-product-name="MTB Expiros Restore From Report" `
-            --windows-file-version=${{ steps.ver.outputs.version }}.0 `
-            --windows-product-version=${{ steps.ver.outputs.version }}.0 `
-            --windows-file-description="MTB Expiros Restore From Report - restore original EXE from quarantine backup" `
-            --include-windows-runtime-dlls=no `
-            --assume-yes-for-downloads `
-            --output-filename="MTB-Expiros-Restore-From-Report.exe" `
-            --output-dir=build `
-            restore_from_report.py
-          if ($LASTEXITCODE -ne 0) { throw 'Nuitka restore build failed' }
 
       - name: Build EXE (Nuitka onefile)
         shell: pwsh
@@ -174,69 +176,53 @@ jobs:
       - name: Smoke test built EXE
         shell: pwsh
         run: |
+          $buildDir = (Resolve-Path 'build').Path
           $work = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke'
+          if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
           New-Item -ItemType Directory -Force -Path $work | Out-Null
           [IO.File]::WriteAllBytes((Join-Path $work 'clean.exe'), [byte[]](0x4D, 0x5A, 0x90, 0x00))
-          $exe = Join-Path 'build' 'MTB-Expiros-In-Exe-Cleaner.exe'
-          $out = & $exe $work 2>&1 | Out-String
+          $exe = Join-Path $buildDir 'MTB-Expiros-In-Exe-Cleaner.exe'
+
+          $out = & $exe --path $work 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected EXE smoke test summary' }
+          if (-not (Get-ChildItem -LiteralPath $buildDir -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE default mode did not write report next to EXE' }
+          if (-not (Get-ChildItem -LiteralPath $buildDir -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE default mode did not write suspicious list next to EXE' }
+
           $quarantineDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-quarantine'
           if (Test-Path -LiteralPath $quarantineDest) { Remove-Item -Recurse -Force -LiteralPath $quarantineDest }
-          $out = & $exe $work --quarantine $quarantineDest 2>&1 | Out-String
+          $out = & $exe --path $work --quarantine $quarantineDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE cleaner --quarantine smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected EXE cleaner --quarantine summary' }
-          if (-not (Get-ChildItem -LiteralPath $quarantineDest -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE cleaner --quarantine did not write report' }
+
+          $out = & $exe --extract-only --path $work 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 2) { throw "EXE extract-only without --quarantine should exit 2, got $LASTEXITCODE" }
+
           $extractDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-extract'
           if (Test-Path -LiteralPath $extractDest) { Remove-Item -Recurse -Force -LiteralPath $extractDest }
-          $out = & $exe --extract-only $work $extractDest 2>&1 | Out-String
+          $out = & $exe --extract-only --path $work --quarantine $extractDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE extract-only smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected EXE extract-only summary' }
-          $extractDestQ = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-extract-q'
-          if (Test-Path -LiteralPath $extractDestQ) { Remove-Item -Recurse -Force -LiteralPath $extractDestQ }
-          $out = & $exe --extract-only $work --quarantine $extractDestQ 2>&1 | Out-String
+          if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'extract_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE extract-only did not write report in destination' }
+          if (-not (Get-ChildItem -LiteralPath $extractDest -Filter 'suspicious_*.txt' -ErrorAction SilentlyContinue)) { throw 'EXE extract-only did not write suspicious list in destination' }
+
+          $out = & $exe --report-only --path $work 2>&1 | Out-String
           Write-Host $out
-          if ($LASTEXITCODE -ne 0) { throw "EXE --quarantine smoke test failed with exit code $LASTEXITCODE" }
-          if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected EXE --quarantine summary' }
-          if (-not (Test-Path -LiteralPath $extractDestQ)) { throw 'EXE --quarantine did not create destination' }
+          if ($LASTEXITCODE -ne 0) { throw "EXE report-only smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'che do chi bao cao' -or $out -notmatch 'nhiem=0') { throw 'Unexpected EXE report-only summary' }
+
+          $dumpDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-dump'
+          if (Test-Path -LiteralPath $dumpDest) { Remove-Item -Recurse -Force -LiteralPath $dumpDest }
+          $out = & $exe --dump-all --path $work --quarantine $dumpDest 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "EXE dump-all smoke test failed with exit code $LASTEXITCODE" }
+          if ($out -notmatch 'da_copy=0' -or $out -notmatch 'pe_hop_le=0') { throw 'Unexpected EXE dump-all summary' }
+
+          Get-ChildItem -LiteralPath $buildDir -File | Where-Object { $_.Name -match '^(rescue_report|report_only|dump_all|suspicious)_.*\.txt$' } | Remove-Item -Force
           Write-Host 'EXE SMOKE TEST OK'
-
-      - name: Verify restore EXE and smoke test
-        shell: pwsh
-        run: |
-          $exe = Join-Path (Join-Path (Get-Location) 'build') 'MTB-Expiros-Restore-From-Report.exe'
-          if (-not (Test-Path -LiteralPath $exe)) { throw "Missing $exe" }
-          $f = Get-Item -LiteralPath $exe
-          Write-Host "restore size = $($f.Length) B"
-          Write-Host "restore sha256 = $((Get-FileHash $exe -Algorithm SHA256).Hash)"
-          $fs = [System.IO.File]::OpenRead($exe)
-          try {
-            $br = New-Object System.IO.BinaryReader($fs)
-            $fs.Position = 0x3C
-            $peOff = $br.ReadInt32()
-            $fs.Position = $peOff + 0x5C
-            $sub = $br.ReadUInt16()
-            if ($sub -ne 3) { throw "Expected restore subsystem 3 (Console), got $sub" }
-          } finally { $fs.Dispose() }
-
-          $work = Join-Path $env:RUNNER_TEMP 'mtb-restore-exe-smoke'
-          New-Item -ItemType Directory -Force -Path $work | Out-Null
-          $target = Join-Path $work 'orig.exe'
-          $backup = Join-Path $work 'orig.exe.infected'
-          [IO.File]::WriteAllBytes($target, [Text.Encoding]::ASCII.GetBytes('MODIFIED'))
-          [IO.File]::WriteAllBytes($backup, [Text.Encoding]::ASCII.GetBytes('ORIGINAL'))
-          $backupSha = (Get-FileHash $backup -Algorithm SHA256).Hash
-          $report = Join-Path $work 'rescue_report_test.txt'
-          Set-Content -Path $report -Encoding UTF8 -Value "[THANH CONG] $target | co_the_chay=CO | ly_do=test | variant=x | quarantine=$backup | sha_sau=00"
-          $out = & $exe $report 2>&1 | Out-String
-          Write-Host $out
-          if ($out -notmatch 'khoi_phuc=1') { throw 'Unexpected restore smoke test summary' }
-          $afterSha = (Get-FileHash $target -Algorithm SHA256).Hash
-          if ($afterSha -ne $backupSha) { throw 'Restore smoke test did not restore backup bytes' }
-          Write-Host 'RESTORE EXE SMOKE TEST OK'
 
       - name: Delete old release for the same version
         shell: pwsh
@@ -258,66 +244,50 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             build/MTB-Expiros-In-Exe-Cleaner.exe
-            build/MTB-Expiros-Restore-From-Report.exe
           body: |
             ## MTB Expiros In-EXE Cleaner v${{ steps.ver.outputs.version }}
 
-            Downloads: **`MTB-Expiros-In-Exe-Cleaner.exe`** (cleaner) and **`MTB-Expiros-Restore-From-Report.exe`** (restore from quarantine backup) - run directly, no Python installation needed.
+            Downloads: **`MTB-Expiros-In-Exe-Cleaner.exe`** - run directly, no Python installation needed.
 
             Latest link:
             ```
             https://github.com/${{ github.repository }}/releases/latest/download/MTB-Expiros-In-Exe-Cleaner.exe
-            https://github.com/${{ github.repository }}/releases/latest/download/MTB-Expiros-Restore-From-Report.exe
             ```
 
             ### Usage
             ```powershell
             # Scan one folder (or file) and clean infected files in place
-            .\MTB-Expiros-In-Exe-Cleaner.exe "D:\Downloads"
+            .\MTB-Expiros-In-Exe-Cleaner.exe --path "D:\Downloads"
 
             # Scan all fixed/removable drives
             .\MTB-Expiros-In-Exe-Cleaner.exe
 
-            # Scan all fixed/removable drives, clean in place, save backups/report to E:\MTB_Quarantine
-            .\MTB-Expiros-In-Exe-Cleaner.exe --quarantine "E:\MTB_Quarantine"
+            # Scan one folder, clean in place, save .infected backups to E:\MTB_Quarantine
+            .\MTB-Expiros-In-Exe-Cleaner.exe --path "D:\Downloads" --quarantine "E:\MTB_Quarantine"
 
-            # Scan one folder, clean in place, save backups/report to E:\MTB_Quarantine
-            .\MTB-Expiros-In-Exe-Cleaner.exe "D:\Downloads" --quarantine "E:\MTB_Quarantine"
+            # Report-only mode: scan and write reports without cleaning or copying infected files
+            .\MTB-Expiros-In-Exe-Cleaner.exe --report-only --path "D:\Downloads"
 
-            # Extract-only mode: copy infected .exe samples without cleaning
-            # No extra args: scan all fixed/removable drives, save to default MTB_Quarantine folder
-            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only
+            # Extract-only mode: copy infected .exe samples to the required destination without cleaning
+            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only --path "D:\Downloads" --quarantine "E:\MTB_Samples"
 
-            # Scan all fixed/removable drives with an explicit destination folder
-            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only --quarantine "E:\MTB_Samples"
-
-            # Optional: source only (uses default MTB_Quarantine folder)
-            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads"
-
-            # Optional: source and explicit destination (named flag or positional)
-            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads" --quarantine "E:\MTB_Samples"
-            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only "D:\Downloads" "E:\MTB_Samples"
+            # Dump-all mode: copy every valid PE file (including System32) regardless of detection
+            .\MTB-Expiros-In-Exe-Cleaner.exe --dump-all --path "C:\Windows\System32" --quarantine "E:\MTB_PE"
             ```
 
-            - Extract-only mode scans only `.exe`, leaves source files untouched, copies infected samples with original names (`.1`, `.2` on collisions), verifies bytes by SHA-256 and writes `extract_report_*.txt` in the destination folder. With no path arguments it scans all fixed/removable drives and writes to the default `MTB_Quarantine` folder (first non-C drive, fallback `C:\MTB_Quarantine`), excluding the destination from the scan.
+            - `--path` accepts a folder or file and can be repeated. Without `--path`, all fixed/removable drives are scanned.
+            - A suspicious-file list (`suspicious_*.txt`, verdict=suspect) is written on every run.
+            - Default mode cleans in place; `.infected` backups are written only when `--quarantine` is supplied.
+            - `--report-only` writes reports and does not clean or copy infected files; it rejects `--quarantine`.
+            - `--extract-only` requires `--quarantine` and copies infected `.exe` files with original names (`.1`, `.2` on collisions), writing `extract_report_*.txt` and `suspicious_*.txt` to the destination.
+            - `--dump-all` requires `--quarantine` and copies every valid PE file (`.exe/.dll/.scr/.ocx/.cpl`, including System32) without detection filtering.
+            - Report and suspicious-list txt files are written next to the EXE, except in `--extract-only` where both go to the destination folder.
             - No silent skipping: directory reparse points are followed with cycle detection, Windows App Execution Alias `.exe` reparse points are resolved to their real target and scanned, and every unreadable file/directory is reported as `[KHONG DOC DUOC]`/`[KHONG TRUY CAP]` with `khong_doc_duoc=N` in the summary (exit code 1 if any remain).
-            - Cleaner mode accepts `--quarantine <folder>` (aliases `--out`, `--dest`, `-q`, `-o`) to scan all fixed/removable drives (or an optional source) and write `.infected` backups plus `rescue_report_*.txt` to that folder instead of the default `MTB_Quarantine`.
             - Removes MTB/Expiros loader, encrypted body, hooks and injected section region (including the scattered `.text` code-cave loader that hijacks an import thunk such as `_initterm` or `memset`, and the 38-byte in-place/copy decryptor variant).
             - Restores section metadata, PE checksum, overlay alignment and certificate directory.
             - Verifies every cleaned file with the built-in detector before replacing it.
-            - Infected originals are copied by default to `MTB_Quarantine` on the first non-C drive with `.infected` extension; duplicate names get `.1`, `.2`, etc. Falls back to `C:\MTB_Quarantine` with a warning if no other drive exists.
             - Failed/unreadable files are left untouched.
             - No VirusTotal API calls.
-
-            ### Restore from quarantine log
-            ```powershell
-            # Restore original files from quarantine=... entries in a rescue_report_*.txt
-            .\MTB-Expiros-Restore-From-Report.exe "E:\MTB_Quarantine\rescue_report_20261216_225223.txt"
-            ```
-
-            - Reads `rescue_report_*.txt`, copies each `quarantine=...` backup back to the original path.
-            - Skips files whose SHA-256 already matches the backup; verifies SHA-256 after writing.
-            - With no argument, picks the newest report in `E:\MTB_Quarantine`, `D:\MTB_Quarantine`, then `C:\MTB_Quarantine`.
 
             ### Build
             - commit `${{ github.sha }}`

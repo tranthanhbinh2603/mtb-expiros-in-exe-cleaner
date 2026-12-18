@@ -37,3 +37,10 @@ Thumbs.db
 desktop.ini
 
 !assets/app.ico
+
+# Runtime reports
+rescue_report_*.txt
+report_only_*.txt
+extract_report_*.txt
+dump_all_*.txt
+suspicious_*.txt

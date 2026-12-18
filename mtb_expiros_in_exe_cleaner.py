@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.1.0"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -1909,41 +1909,6 @@ def resolve_reparse_target(path: str) -> str | None:
     return None
 
 
-def pick_quarantine_dir() -> tuple[str, bool]:
-    k32 = ctypes.windll.kernel32
-    mask = k32.GetLogicalDrives()
-    for i in range(26):
-        if not mask & 1 << i:
-            continue
-        letter = chr(ord("A") + i)
-        if letter.upper() == "C":
-            continue
-        root = "%s:\\" % letter
-        try:
-            if k32.GetDriveTypeW(root) not in (2, 3):
-                continue
-            if not os.path.exists(root):
-                continue
-            qdir = os.path.join(root, "MTB_Quarantine")
-            os.makedirs(qdir, exist_ok=True)
-            probe = os.path.join(qdir, ".write_test")
-            with open(probe, "wb") as f:
-                f.write(b"x")
-            try:
-                os.remove(probe)
-            except OSError:
-                pass
-            return qdir, True
-        except Exception:
-            continue
-    qdir = "C:\\MTB_Quarantine"
-    try:
-        os.makedirs(qdir, exist_ok=True)
-    except Exception:
-        pass
-    return qdir, False
-
-
 def save_quarantine(qdir: str, src_path: str, data: bytes) -> str:
     base = os.path.basename(src_path)
     n = 0
@@ -2351,56 +2316,147 @@ def _classify_rescue(info: dict[str, Any]) -> tuple[str, str]:
     )
 
 
+def is_pe_file(data: bytes) -> bool:
+    if len(data) < 64 or data[:2] != b"MZ":
+        return False
+    lf = u32(data, 60)
+    return lf + 24 <= len(data) and data[lf : lf + 4] == b"PE\x00\x00"
+
+
+def output_base_dir() -> str:
+    if "__compiled__" in globals() or getattr(sys, "frozen", False):
+        base = os.path.abspath(sys.argv[0])
+    else:
+        base = os.path.abspath(__file__)
+    return os.path.dirname(base) or os.getcwd()
+
+
+def unique_txt_path(directory: str, prefix: str, stamp: str) -> str:
+    base = os.path.join(directory, "%s_%s" % (prefix, stamp))
+    cand = base + ".txt"
+    n = 1
+    while os.path.exists(cand):
+        cand = "%s_%d.txt" % (base, n)
+        n += 1
+    return cand
+
+
+def parse_args(
+    argv: list[str],
+) -> tuple[bool, bool, bool, str | None, list[str]] | None:
+    extract_only = False
+    report_only = False
+    dump_all = False
+    dest_opt: str | None = None
+    source_args: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--extract-only", "--report-only", "--dump-all"):
+            if a == "--extract-only":
+                if extract_only:
+                    return None
+                extract_only = True
+            elif a == "--report-only":
+                if report_only:
+                    return None
+                report_only = True
+            else:
+                if dump_all:
+                    return None
+                dump_all = True
+            i += 1
+            continue
+        if a in ("--quarantine", "--path"):
+            if i + 1 >= len(argv):
+                return None
+            val = argv[i + 1]
+            if not val or val.startswith("--"):
+                return None
+            if a == "--quarantine":
+                if dest_opt is not None:
+                    return None
+                dest_opt = val
+            else:
+                source_args.append(val)
+            i += 2
+            continue
+        if a.startswith("--quarantine="):
+            val = a[len("--quarantine=") :]
+            if not val or dest_opt is not None:
+                return None
+            dest_opt = val
+            i += 1
+            continue
+        if a.startswith("--path="):
+            val = a[len("--path=") :]
+            if not val:
+                return None
+            source_args.append(val)
+            i += 1
+            continue
+        return None
+    modes = int(extract_only) + int(report_only) + int(dump_all)
+    if modes > 1:
+        return None
+    if report_only and dest_opt is not None:
+        return None
+    if (extract_only or dump_all) and dest_opt is None:
+        return None
+    return extract_only, report_only, dump_all, dest_opt, source_args
+
+
 def print_usage(stream: Any = None) -> None:
     if stream is None:
         stream = sys.stdout
     exe = os.path.basename(sys.argv[0])
     print(
-        "MTB Expiros In-EXE Cleaner v%s\n"
-        "\n"
-        "Cach dung:\n"
-        "  %s [folder_hoac_file] [--quarantine <thu_muc>]\n"
-        "  %s --quarantine <thu_muc>\n"
-        "  %s --extract-only [folder_hoac_file] [thu_muc_dich]\n"
-        "  %s --extract-only [folder_hoac_file] --quarantine <thu_muc_dich>\n"
-        "  %s -h | --help\n"
-        "\n"
-        "Che do:\n"
-        "  (mac dinh)        Quet va khu file nhiem tai cho. Khong truyen nguon thi quet\n"
-        "                    tat ca o dia co dinh/removable. Backup .infected va\n"
-        "                    rescue_report_*.txt duoc luu vao thu muc quarantine.\n"
-        "  --extract-only    Chi quet file .exe nhiem, khong khu nguon; copy mau voi ten\n"
-        "                    goc vao thu muc dich va ghi extract_report_*.txt.\n"
-        "\n"
-        "Tuy chon:\n"
-        "  --quarantine, --out, --dest, -q, -o <thu_muc>\n"
-        "                    Thu muc quarantine/dich (ho tro ca dang --quarantine=<thu_muc>).\n"
-        "                    Mac dinh: <o khac C>:\\MTB_Quarantine, fallback C:\\MTB_Quarantine.\n"
-        "  -h, --help        In huong dan su dung nay roi thoat.\n"
-        "\n"
-        "Vi du:\n"
-        "  %s\n"
-        '  %s "C:\\Windows\\System32" --quarantine "E:\\MTB_Quarantine"\n'
-        '  %s --quarantine="E:\\MTB_Quarantine"\n'
-        '  %s --extract-only --quarantine "E:\\MTB_Samples"\n'
-        '  %s --extract-only "D:\\Downloads" "E:\\MTB_Samples"\n'
-        "  %s --help\n"
-        "\n"
-        "Exit code: 0 = hoan tat khong loi; 1 = con file khong doc duoc/that bai; 2 = sai tham so.\n"
-        % (
-            APP_VERSION,
-            exe,
-            exe,
-            exe,
-            exe,
-            exe,
-            exe,
-            exe,
-            exe,
-            exe,
-            exe,
-            exe,
-        ),
+        f"""MTB Expiros In-EXE Cleaner v{APP_VERSION}
+
+Cach dung:
+  {exe} [--path <folder_hoac_file>]... [--quarantine <thu_muc>]
+  {exe} --report-only [--path <folder_hoac_file>]...
+  {exe} --extract-only [--path <folder_hoac_file>]... --quarantine <thu_muc>
+  {exe} --dump-all [--path <folder_hoac_file>]... --quarantine <thu_muc>
+  {exe} -h | --help
+
+Che do:
+  (mac dinh)        Quet va khu file nhiem tai cho. Khong tao file .infected neu
+                    khong co --quarantine; co --quarantine thi backup ban goc
+                    .infected vao thu muc do. rescue_report_*.txt va
+                    suspicious_*.txt luon duoc ghi canh EXE.
+  --report-only     Chi quet, ghi report_only_*.txt va suspicious_*.txt canh EXE;
+                    khong khu, khong copy file nhiem, khong nhan --quarantine.
+  --extract-only    Chi quet file .exe nhiem, copy nguyen ban vao thu muc
+                    --quarantine (bat buoc) voi ten goc, khong khu nguon;
+                    extract_report_*.txt va suspicious_*.txt ghi vao thu muc dich.
+  --dump-all        Copy moi file PE hop le (.exe/.dll/.scr/.ocx/.cpl, ke ca
+                    System32) vao thu muc --quarantine (bat buoc), khong khu,
+                    khong loc theo detection; dump_all_*.txt va suspicious_*.txt
+                    ghi canh EXE.
+
+Cac che do --report-only, --extract-only, --dump-all loai tru nhau.
+
+Tuy chon:
+  --path, --path=<folder_hoac_file>
+                    Nguon quet (folder hoac file), lap lai duoc nhieu lan.
+                    Khong truyen --path thi quet tat ca o dia co dinh/removable.
+  --quarantine, --quarantine=<thu_muc>
+                    Thu muc dich. Bat buoc voi --extract-only va --dump-all;
+                    tuy chon voi che do mac dinh (backup .infected).
+  -h, --help        In huong dan su dung nay roi thoat.
+
+Vi du:
+  {exe}
+  {exe} --path "D:\\Downloads"
+  {exe} --path "D:\\Downloads" --quarantine "E:\\MTB_Quarantine"
+  {exe} --path "D:\\Downloads" --path "E:\\TaiLieu" --report-only
+  {exe} --path "D:\\Downloads" --extract-only --quarantine "E:\\MTB_Samples"
+  {exe} --path "C:\\Windows\\System32" --dump-all --quarantine "E:\\MTB_PE"
+  {exe} --help
+
+Exit code: 0 = hoan tat khong loi; 1 = con file khong doc duoc/that bai; 2 = sai tham so.
+""",
         file=stream,
         flush=True,
     )
@@ -2408,90 +2464,54 @@ def print_usage(stream: Any = None) -> None:
 
 def main():
     raw_argv = sys.argv[1:]
+    reconfigure_output()
     if any(a in ("-h", "--help", "/?") for a in raw_argv):
-        reconfigure_output()
         print_usage(sys.stdout)
         return 0
+    parsed = parse_args(raw_argv)
+    if parsed is None:
+        print_usage(sys.stderr)
+        return 2
+    extract_only, report_only, dump_all, dest_opt, source_args = parsed
     elevated_code = relaunch_elevated()
     if elevated_code is not None:
         return elevated_code
     enable_privileges()
-    reconfigure_output()
-    argv = sys.argv[1:]
-    extract_only = "--extract-only" in argv
-    extract_dir: str | None = None
-    dest_opt: str | None = None
-    source_args: list[str] = []
-    parse_ok = True
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--extract-only":
-            i += 1
-            continue
-        if a in ("--quarantine", "--out", "--dest", "-q", "-o"):
-            if i + 1 >= len(argv) or dest_opt is not None:
-                parse_ok = False
-                break
-            dest_opt = argv[i + 1]
-            if not dest_opt:
-                parse_ok = False
-                break
-            i += 2
-            continue
-        opt_prefix = next(
-            (p for p in ("--quarantine=", "--out=", "--dest=") if a.startswith(p)),
-            None,
-        )
-        if opt_prefix is not None:
-            if dest_opt is not None:
-                parse_ok = False
-                break
-            dest_opt = a[len(opt_prefix) :]
-            if not dest_opt:
-                parse_ok = False
-                break
-            i += 1
-            continue
-        if a.startswith("-"):
-            parse_ok = False
-            break
-        source_args.append(a)
-        i += 1
-    max_source_args = 2 if extract_only and dest_opt is None else 1
-    if not parse_ok or len(source_args) > max_source_args:
-        print_usage(sys.stderr)
+    for source_arg in source_args:
+        if not os.path.exists(source_arg):
+            print("[!] Duong dan khong ton tai: %s" % source_arg, file=sys.stderr)
+            return 2
+    roots = list(source_args) if source_args else list_all_drives()
+    if not roots:
+        print("[!] Khong tim thay o dia nao de quet.", file=sys.stderr)
         return 2
-    source_arg = source_args[0] if source_args else None
-    if extract_only:
-        if dest_opt is not None:
-            extract_dir = dest_opt
-        elif len(source_args) == 2:
-            extract_dir = source_args[1]
-    if source_arg is not None and not os.path.exists(source_arg):
-        print("[!] Duong dan khong ton tai: %s" % source_arg, file=sys.stderr)
-        return 2
-    exclude_dir_arg: str | None = None
+    base_dir = output_base_dir()
     quarantine_dir = ""
-    if extract_only:
-        if extract_dir is None:
-            extract_dir = pick_quarantine_dir()[0]
+    extract_dir: str | None = None
+    exclude_dirs: list[str] = []
+    if extract_only or dump_all:
+        if dest_opt is None:
+            print_usage(sys.stderr)
+            return 2
+        extract_dir = dest_opt
         if os.path.isfile(extract_dir):
             print(
-                "[!] Thu muc trich xuat dang la mot file: %s" % extract_dir,
+                "[!] Thu muc dich dang la mot file: %s" % extract_dir,
                 file=sys.stderr,
             )
             return 2
-        if source_arg is not None and os.path.isdir(source_arg):
+        dst_real = os.path.normcase(os.path.realpath(extract_dir))
+        for source_arg in source_args:
+            if not os.path.isdir(source_arg):
+                continue
             src_real = os.path.normcase(os.path.realpath(source_arg))
-            dst_real = os.path.normcase(os.path.realpath(extract_dir))
             try:
                 in_source = os.path.commonpath([src_real, dst_real]) == src_real
             except ValueError:
                 in_source = False
             if in_source:
                 print(
-                    "[!] Thu muc trich xuat khong duoc nam trong thu muc nguon: %s"
+                    "[!] Thu muc dich khong duoc nam trong thu muc nguon: %s"
                     % extract_dir,
                     file=sys.stderr,
                 )
@@ -2500,54 +2520,87 @@ def main():
             os.makedirs(extract_dir, exist_ok=True)
         except Exception as e:
             print(
-                "[!] Khong tao duoc thu muc trich xuat: %s (%s)" % (extract_dir, e),
+                "[!] Khong tao duoc thu muc dich: %s (%s)" % (extract_dir, e),
                 file=sys.stderr,
             )
             return 2
-        roots = [source_arg] if source_arg is not None else list_all_drives()
-        report_dir = extract_dir
-        report_prefix = "extract_report"
-        exclude_dir_arg = extract_dir
+        exclude_dirs.append(extract_dir)
+        if extract_only:
+            report_dir = extract_dir
+            report_prefix = "extract_report"
+            list_dir = extract_dir
+        else:
+            report_dir = base_dir
+            report_prefix = "dump_all"
+            list_dir = base_dir
+    elif report_only:
+        report_dir = base_dir
+        report_prefix = "report_only"
+        list_dir = base_dir
     else:
-        roots = [source_arg] if source_arg is not None else list_all_drives()
-        quarantine_dir = dest_opt if dest_opt is not None else pick_quarantine_dir()[0]
-        if os.path.isfile(quarantine_dir):
-            print(
-                "[!] Thu muc quarantine dang la mot file: %s" % quarantine_dir,
-                file=sys.stderr,
-            )
-            return 2
-        try:
-            os.makedirs(quarantine_dir, exist_ok=True)
-        except Exception as e:
-            print(
-                "[!] Khong tao duoc thu muc quarantine: %s (%s)" % (quarantine_dir, e),
-                file=sys.stderr,
-            )
-            return 2
-        report_dir = quarantine_dir
+        report_dir = base_dir
         report_prefix = "rescue_report"
+        list_dir = base_dir
         if dest_opt is not None:
-            exclude_dir_arg = quarantine_dir
-    if not roots:
-        print("[!] Khong tim thay o dia nao de quet.", file=sys.stderr)
-        return 2
+            quarantine_dir = dest_opt
+            if os.path.isfile(quarantine_dir):
+                print(
+                    "[!] Thu muc quarantine dang la mot file: %s" % quarantine_dir,
+                    file=sys.stderr,
+                )
+                return 2
+            try:
+                os.makedirs(quarantine_dir, exist_ok=True)
+            except Exception as e:
+                print(
+                    "[!] Khong tao duoc thu muc quarantine: %s (%s)"
+                    % (quarantine_dir, e),
+                    file=sys.stderr,
+                )
+                return 2
+            exclude_dirs.append(quarantine_dir)
     max_bytes = MAX_FILE_MB * 1024 * 1024
-    report_path = os.path.join(
-        report_dir, "%s_%s.txt" % (report_prefix, time.strftime("%Y%m%d_%H%M%S"))
-    )
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    report_path = unique_txt_path(report_dir, report_prefix, stamp)
+    suspicious_path = unique_txt_path(list_dir, "suspicious", stamp)
     try:
         with open(report_path, "w", encoding="utf-8") as rf:
             if extract_only:
                 rf.write("MTB/Expiros extract-only report\n")
                 rf.write("Che do: chi trich xuat file .exe nhiem, khong khu\n")
                 rf.write("Thu muc dich: %s\n" % extract_dir)
+            elif dump_all:
+                rf.write("MTB/Expiros dump-all report\n")
+                rf.write(
+                    "Che do: copy moi file PE hop le, khong khu, khong loc detection\n"
+                )
+                rf.write("Thu muc dich: %s\n" % extract_dir)
+            elif report_only:
+                rf.write("MTB/Expiros report-only report\n")
+                rf.write(
+                    "Che do: chi quet va bao cao, khong khu, khong copy file nhiem\n"
+                )
             else:
                 rf.write("MTB/Expiros rescue report\n")
+                if quarantine_dir:
+                    rf.write("Thu muc quarantine: %s\n" % quarantine_dir)
+                else:
+                    rf.write("Thu muc quarantine: KHONG (khong backup .infected)\n")
             rf.write("Thoi gian: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
             rf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
     except Exception as e:
         print("[!] Khong tao duoc bao cao txt: %s" % e, file=sys.stderr, flush=True)
+    try:
+        with open(suspicious_path, "w", encoding="utf-8") as sf:
+            sf.write("Danh sach file nghi van (verdict=suspect)\n")
+            sf.write("Thoi gian: %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            sf.write("Pham vi quet: %s\n\n" % ", ".join(roots))
+    except Exception as e:
+        print(
+            "[!] Khong tao duoc danh sach nghi van txt: %s" % e,
+            file=sys.stderr,
+            flush=True,
+        )
 
     def report_line(msg: str) -> None:
         print(msg, flush=True)
@@ -2557,12 +2610,32 @@ def main():
         except Exception as e:
             print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
 
+    def suspicious_line(p: str, rec: dict[str, Any], suffix: str) -> None:
+        reason = rec.get("error") or "khong xac minh duoc"
+        line = "%s | %s%s" % (p, reason, suffix)
+        print("[?] SUSPECT: %s" % line, flush=True)
+        try:
+            with open(report_path, "a", encoding="utf-8") as rf:
+                rf.write("[NGHI VAN] %s\n" % line)
+        except Exception as e:
+            print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
+        try:
+            with open(suspicious_path, "a", encoding="utf-8") as sf:
+                sf.write(line + "\n")
+        except Exception as e:
+            print(
+                "[!] Khong ghi duoc danh sach nghi van: %s" % e,
+                file=sys.stderr,
+                flush=True,
+            )
+
     n_seen = n_read = n_inf = n_clean = n_suspect = n_skip_big = n_err = 0
     n_run_ok = n_run_no = n_extracted = n_unread = 0
+    n_pe_valid = n_dumped = 0
+    read_only_mode = extract_only or report_only or dump_all
     walk_errors: list[tuple[str, str]] = []
     t0 = time.time()
     scan_exts = (".exe",) if extract_only else DEFAULT_EXTS
-    exclude_dirs = (exclude_dir_arg,) if exclude_dir_arg else ()
     for p in iter_files(roots, scan_exts, exclude_dirs, walk_errors):
         n_seen += 1
         try:
@@ -2582,7 +2655,7 @@ def main():
                 with open(p, "rb") as f:
                     data = f.read()
             except PermissionError:
-                if extract_only:
+                if read_only_mode:
                     raise
                 fix_file_access(p)
                 with open(p, "rb") as f:
@@ -2618,12 +2691,51 @@ def main():
         verdict = r.get("verdict")
         if verdict == "suspect":
             n_suspect += 1
-            print("[?] SUSPECT: %s | %s" % (p, r.get("error") or ""), flush=True)
+            suspicious_line(p, r, extra)
+            if not dump_all:
+                continue
+        if verdict == "infected":
+            n_inf += 1
+        if dump_all:
+            if is_pe_file(data):
+                n_pe_valid += 1
+                sha = sha256(data)
+                try:
+                    if extract_dir is None:
+                        raise ValueError("thieu thu muc dich")
+                    out_path = save_extracted_sample(extract_dir, p, data)
+                    with open(out_path, "rb") as f:
+                        copied = f.read()
+                    if sha256(copied) != sha or len(copied) != len(data):
+                        raise ValueError("byte sau khi copy khong khop")
+                    n_dumped += 1
+                    report_line(
+                        "[DA COPY] %s | dich=%s | variant=%s | sha256=%s | size=%d%s"
+                        % (
+                            p,
+                            out_path,
+                            r.get("variant") or "-",
+                            sha,
+                            len(data),
+                            extra,
+                        )
+                    )
+                except Exception as e:
+                    n_err += 1
+                    report_line(
+                        "[THAT BAI] %s | ly_do=khong copy duoc file PE vao thu muc dich: %s | variant=%s | sha_truoc=%s%s"
+                        % (p, e, r.get("variant") or "-", sha, extra)
+                    )
             continue
         if verdict != "infected":
             continue
-        n_inf += 1
         sha = sha256(data)
+        if report_only:
+            report_line(
+                "[PHAT HIEN] %s | variant=%s | sha256=%s | size=%d%s"
+                % (p, r.get("variant"), sha, len(data), extra)
+            )
+            continue
         if extract_only:
             try:
                 if extract_dir is None:
@@ -2645,15 +2757,17 @@ def main():
                     % (p, e, r.get("variant"), sha, extra)
                 )
             continue
-        try:
-            qpath = save_quarantine(quarantine_dir, read_path, data)
-        except Exception as e:
-            n_err += 1
-            report_line(
-                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=khong copy duoc file nhiem vao quarantine: %s | variant=%s | sha_truoc=%s%s"
-                % (p, e, r.get("variant"), sha, extra)
-            )
-            continue
+        qpath = ""
+        if quarantine_dir:
+            try:
+                qpath = save_quarantine(quarantine_dir, read_path, data)
+            except Exception as e:
+                n_err += 1
+                report_line(
+                    "[THAT BAI] %s | co_the_chay=KHONG | ly_do=khong copy duoc file nhiem vao quarantine: %s | variant=%s | sha_truoc=%s%s"
+                    % (p, e, r.get("variant"), sha, extra)
+                )
+                continue
         try:
             clean, info = khu_file_bytes(data)
             if phan_tich(clean).get("verdict") != "clean":
@@ -2679,7 +2793,7 @@ def main():
                     co_the_chay,
                     ly_do,
                     r.get("variant"),
-                    qpath,
+                    qpath or "KHONG",
                     expected_sha,
                     len(clean),
                     extra,
@@ -2689,7 +2803,7 @@ def main():
             n_err += 1
             report_line(
                 "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s%s"
-                % (p, e, r.get("variant"), qpath, sha, extra)
+                % (p, e, r.get("variant"), qpath or "KHONG", sha, extra)
             )
     for walk_path, walk_err in walk_errors:
         n_unread += 1
@@ -2705,6 +2819,38 @@ def main():
                 n_inf,
                 n_extracted,
                 n_failed,
+                n_suspect,
+                n_skip_big,
+                n_unread,
+                n_err,
+            )
+        )
+    elif report_only:
+        report_line(
+            "\n[=] XONG sau %.1fs (che do chi bao cao, khong khu): gap=%d doc=%d nhiem=%d suspect=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
+            % (
+                time.time() - t0,
+                n_seen,
+                n_read,
+                n_inf,
+                n_suspect,
+                n_skip_big,
+                n_unread,
+                n_err,
+            )
+        )
+    elif dump_all:
+        n_failed = n_pe_valid - n_dumped
+        report_line(
+            "\n[=] XONG sau %.1fs (che do dump-all, khong khu): gap=%d doc=%d pe_hop_le=%d da_copy=%d that_bai=%d nhiem=%d suspect=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
+            % (
+                time.time() - t0,
+                n_seen,
+                n_read,
+                n_pe_valid,
+                n_dumped,
+                n_failed,
+                n_inf,
                 n_suspect,
                 n_skip_big,
                 n_unread,
@@ -2732,6 +2878,7 @@ def main():
             )
         )
     print("[i] Bao cao txt: %s" % report_path, flush=True)
+    print("[i] Danh sach nghi van txt: %s" % suspicious_path, flush=True)
     return 0 if n_err == 0 and n_unread == 0 else 1
 
 

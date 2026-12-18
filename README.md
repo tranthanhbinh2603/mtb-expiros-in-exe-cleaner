@@ -1,5 +1,17 @@
 # MTB Expiros In-EXE Cleaner
 
+Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, `.scr`, `.ocx`, `.cpl`.
+
+## Lưu ý
+- Đây là 1 sản phẩm của AI - có thể sai sót.
+- Không thể cứu 100% các file exe - có file exe sau khi cứu sẽ không chạy được bình thường nữa. Vì payload của virus này đã ăn vào các vị trí nội dung file exe, mà không thể 
+
+Các bước lần lượt để sử dụng:
+
+Bước 1: Chạy công cụ để cắt MTB:
+
+- Chạy quét cơ bản để xuất ra danh sách file có thể xoá virus theo bộ nhận diện hiện tại và những file nghi nhiễm nhưng không thể cắt hiện tại
+
 Single-file Windows tool that scans `.exe`, `.dll`, `.scr`, `.ocx`, `.cpl` files and removes the
 MTB/Expiros PE infector in place. It does not execute scanned files and does not use the
 VirusTotal API.
