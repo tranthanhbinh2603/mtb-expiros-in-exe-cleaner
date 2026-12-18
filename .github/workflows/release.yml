@@ -268,7 +268,7 @@ jobs:
             # Report-only mode: scan and write reports without cleaning or copying infected files
             .\MTB-Expiros-In-Exe-Cleaner.exe --report-only --path "D:\Downloads"
 
-            # Extract-only mode: copy infected .exe samples to the required destination without cleaning
+            # Extract-only mode: copy only anomalous samples (verdict=suspect or infected that cannot be cleaned) to the required destination
             .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only --path "D:\Downloads" --quarantine "E:\MTB_Samples"
 
             # Dump-all mode: copy every valid PE file (including System32) regardless of detection
@@ -279,7 +279,7 @@ jobs:
             - A suspicious-file list (`suspicious_*.txt`, verdict=suspect) is written only when at least one suspect file is found; no empty file is created.
             - Default mode cleans in place; `.infected` backups are written only when `--quarantine` is supplied.
             - `--report-only` writes reports and does not clean or copy infected files; it rejects `--quarantine`.
-            - `--extract-only` requires `--quarantine` and copies infected `.exe` files with original names (`.1`, `.2` on collisions), writing `extract_report_*.txt` and `suspicious_*.txt` to the destination.
+            - `--extract-only` requires `--quarantine` and copies only anomalous samples (verdict=suspect or infected files the cleaner cannot clean, tested in memory), keeping original names (`.1`, `.2` on collisions), writing `extract_report_*.txt` and `suspicious_*.txt` to the destination.
             - `--dump-all` requires `--quarantine` and copies every valid PE file (`.exe/.dll/.scr/.ocx/.cpl`, including System32) without detection filtering.
             - Report and suspicious-list txt files are written next to the EXE, except in `--extract-only` where both go to the destination folder.
             - No silent skipping: directory reparse points are followed with cycle detection, Windows App Execution Alias `.exe` reparse points are resolved to their real target and scanned, and every unreadable file/directory is reported as `[KHONG DOC DUOC]`/`[KHONG TRUY CAP]` with `khong_doc_duoc=N` in the summary (exit code 1 if any remain).

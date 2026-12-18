@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -2427,9 +2427,10 @@ Che do:
                     suspicious_*.txt luon duoc ghi canh EXE.
   --report-only     Chi quet, ghi report_only_*.txt va suspicious_*.txt canh EXE;
                     khong khu, khong copy file nhiem, khong nhan --quarantine.
-  --extract-only    Chi quet file .exe nhiem, copy nguyen ban vao thu muc
-                    --quarantine (bat buoc) voi ten goc, khong khu nguon;
-                    extract_report_*.txt va suspicious_*.txt ghi vao thu muc dich.
+  --extract-only    Chi quet va copy "mau la" vao thu muc --quarantine (bat buoc):
+                    file verdict=suspect hoac file nhiem ma tool khong khu duoc
+                    (khu thu nghiem trong bo nho that bai), giu ten goc, khong khu
+                    nguon; extract_report_*.txt va suspicious_*.txt ghi vao thu muc dich.
   --dump-all        Copy moi file PE hop le (.exe/.dll/.scr/.ocx/.cpl, ke ca
                     System32) vao thu muc --quarantine (bat buoc), khong khu,
                     khong loc theo detection; dump_all_*.txt va suspicious_*.txt
@@ -2567,7 +2568,9 @@ def main():
         with open(report_path, "w", encoding="utf-8") as rf:
             if extract_only:
                 rf.write("MTB/Expiros extract-only report\n")
-                rf.write("Che do: chi trich xuat file .exe nhiem, khong khu\n")
+                rf.write(
+                    "Che do: chi trich xuat mau la (suspect hoac infected khong khu duoc), khong khu\n"
+                )
                 rf.write("Thu muc dich: %s\n" % extract_dir)
             elif dump_all:
                 rf.write("MTB/Expiros dump-all report\n")
@@ -2629,12 +2632,12 @@ def main():
             )
 
     n_seen = n_read = n_inf = n_clean = n_suspect = n_skip_big = n_err = 0
-    n_run_ok = n_run_no = n_extracted = n_unread = 0
+    n_run_ok = n_run_no = n_extracted = n_unread = n_uncleanable = 0
     n_pe_valid = n_dumped = 0
     read_only_mode = extract_only or report_only or dump_all
     walk_errors: list[tuple[str, str]] = []
     t0 = time.time()
-    scan_exts = (".exe",) if extract_only else DEFAULT_EXTS
+    scan_exts = DEFAULT_EXTS
     for p in iter_files(roots, scan_exts, exclude_dirs, walk_errors):
         n_seen += 1
         try:
@@ -2691,7 +2694,7 @@ def main():
         if verdict == "suspect":
             n_suspect += 1
             suspicious_line(p, r, extra)
-            if not dump_all:
+            if not (dump_all or extract_only):
                 continue
         if verdict == "infected":
             n_inf += 1
@@ -2726,16 +2729,36 @@ def main():
                         % (p, e, r.get("variant") or "-", sha, extra)
                     )
             continue
-        if verdict != "infected":
-            continue
-        sha = sha256(data)
         if report_only:
-            report_line(
-                "[PHAT HIEN] %s | variant=%s | sha256=%s | size=%d%s"
-                % (p, r.get("variant"), sha, len(data), extra)
-            )
+            if verdict == "infected":
+                sha = sha256(data)
+                report_line(
+                    "[PHAT HIEN] %s | variant=%s | sha256=%s | size=%d%s"
+                    % (p, r.get("variant"), sha, len(data), extra)
+                )
             continue
         if extract_only:
+            if verdict not in ("suspect", "infected"):
+                continue
+            sha = sha256(data)
+            if verdict == "suspect":
+                extract_reason = "nghi nhiem (suspect): %s" % (
+                    r.get("error") or "khong xac minh duoc"
+                )
+            else:
+                try:
+                    clean, _info = khu_file_bytes(data)
+                    if phan_tich(clean).get("verdict") != "clean":
+                        raise ValueError("ket qua khu thu nghiem khong sach")
+                except Exception as e:
+                    n_uncleanable += 1
+                    extract_reason = "khong khu duoc: %s" % e
+                else:
+                    report_line(
+                        "[BO QUA] %s | ly_do=khu duoc (khong phai mau la) | variant=%s | sha256=%s | size=%d%s"
+                        % (p, r.get("variant"), sha, len(data), extra)
+                    )
+                    continue
             try:
                 if extract_dir is None:
                     raise ValueError("thieu thu muc trich xuat")
@@ -2746,16 +2769,27 @@ def main():
                     raise ValueError("byte sau khi copy khong khop")
                 n_extracted += 1
                 report_line(
-                    "[DA TRICH XUAT] %s | dich=%s | variant=%s | sha256=%s | size=%d%s"
-                    % (p, out_path, r.get("variant"), sha, len(data), extra)
+                    "[DA TRICH XUAT] %s | dich=%s | ly_do=%s | variant=%s | sha256=%s | size=%d%s"
+                    % (
+                        p,
+                        out_path,
+                        extract_reason,
+                        r.get("variant") or "-",
+                        sha,
+                        len(data),
+                        extra,
+                    )
                 )
             except Exception as e:
                 n_err += 1
                 report_line(
-                    "[THAT BAI] %s | ly_do=khong copy duoc file nhiem vao thu muc trich xuat: %s | variant=%s | sha_truoc=%s%s"
-                    % (p, e, r.get("variant"), sha, extra)
+                    "[THAT BAI] %s | ly_do=khong copy duoc mau la vao thu muc trich xuat: %s | variant=%s | sha_truoc=%s%s"
+                    % (p, e, r.get("variant") or "-", sha, extra)
                 )
             continue
+        if verdict != "infected":
+            continue
+        sha = sha256(data)
         qpath = ""
         if quarantine_dir:
             try:
@@ -2808,17 +2842,18 @@ def main():
         n_unread += 1
         report_line("[KHONG TRUY CAP] %s | loi=%s" % (walk_path, walk_err))
     if extract_only:
-        n_failed = n_inf - n_extracted
+        n_failed = n_uncleanable + n_suspect - n_extracted
         report_line(
-            "\n[=] XONG sau %.1fs (che do chi trich xuat, khong khu): gap=%d doc=%d nhiem=%d da_trich_xuat=%d that_bai=%d suspect=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
+            "\n[=] XONG sau %.1fs (che do chi trich xuat mau la, khong khu): gap=%d doc=%d nhiem=%d suspect=%d khong_khu_duoc=%d da_trich_xuat=%d that_bai=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
             % (
                 time.time() - t0,
                 n_seen,
                 n_read,
                 n_inf,
+                n_suspect,
+                n_uncleanable,
                 n_extracted,
                 n_failed,
-                n_suspect,
                 n_skip_big,
                 n_unread,
                 n_err,
