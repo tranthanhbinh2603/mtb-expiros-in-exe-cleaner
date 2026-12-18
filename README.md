@@ -18,37 +18,37 @@ TUYỆT ĐỐI KHÔNG CHẠY TOOL CẮT MTB TRÊN WIN ĐANG BỊ NHIỄM VIRUS N
 
 Tải công cụ này ở [đây](https://github.com/tranthanhbinh2603/mtb-expiros-in-exe-cleaner/releases/latest/download/MTB-Expiros-In-Exe-Cleaner.exe)
 
-- Chạy quét cơ bản để xuất ra danh sách file có thể xoá virus theo bộ nhận diện hiện tại và những file nghi nhiễm nhưng không thể cắt hiện tại
+- Chạy quét cơ bản để xuất ra danh sách file có thể xoá virus theo bộ nhận diện hiện tại và những file nghi nhiễm nhưng không thể cắt hiện tại: 
 
 ```
-MTB-Expiros-In-Exe-Cleaner.exe --report-only --path C:\
+MTB-Expiros-In-Exe-Cleaner.exe --report-only
 ```
 
 - Nếu có file nghi nhiễm mà tool không thể cắt được, muốn gửi mẫu lên cho mình, bạn có thể xuất dữ liệu bằng dòng lệnh này ra 1 folder nào, nén vào và gửi lên các dịch vụ như [limewire](https://limewire.com/) sau đó mở Issues trên repo này:
 
 ```
-MTB-Expiros-In-Exe-Cleaner.exe --extract-only --path C:\ --quarantine E:\MTB_Samples
+MTB-Expiros-In-Exe-Cleaner.exe --extract-only --quarantine E:\MTB_Samples
 ```
 
 - Nếu bạn muốn backup hoặc có mẫu thì dùng câu lệnh này:
 
 ```
-MTB-Expiros-In-Exe-Cleaner.exe --dump-all --path C:\ --quarantine E:\MTB_PE
+MTB-Expiros-In-Exe-Cleaner.exe --dump-all --quarantine E:\MTB_PE
 ```
 
 - Sau đó chạy câu lệnh này để cắt MTB Exporos:
 
-+ Nếu bạn không muốn backup file:
-
-```
-MTB-Expiros-In-Exe-Cleaner.exe --path C:\
-```
-
-+ Nếu bạn muốn backup file:
-
-```
-MTB-Expiros-In-Exe-Cleaner.exe --path C:\ --quarantine E:\MTB_Backup
-```
+  + Nếu bạn không muốn backup file:
+  
+  ```
+  MTB-Expiros-In-Exe-Cleaner.exe
+  ```
+  
+  + Nếu bạn muốn backup file:
+  
+  ```
+  MTB-Expiros-In-Exe-Cleaner.exe --quarantine E:\MTB_Backup
+  ```
 
 ### Bước 2: Quét Virus
 
@@ -69,6 +69,7 @@ Sau đó, restart WinPE về Win chính.
 ### Bước 4: Cài đặt phần mềm Kaspersky Free để thực hiện quét full toàn bộ máy tính
 
 Thực hiện cài đặt Kaspersky Free như theo hướng dẫn [này](https://docs.google.com/document/d/1Yu7sIhF6wgKP8KB_OKygFF_tRM6CS-mZ4fKwuFCArag/edit?tab=t.0)
+
 Sau đó ngay lập tức cập nhật cơ sở dữ liệu và quét toàn bộ máy (tuyệt đối không quét nhanh).
 Nếu có yêu cầu khử mã độc mà sau khi khởi động:
 - Đọc báo cáo mà thấy dòng không khử được hoặc không xử lý được;
