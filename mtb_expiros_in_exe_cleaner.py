@@ -14,7 +14,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -2352,8 +2352,8 @@ def parse_args(
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a in ("--extract-only", "--report-only", "--dump-all"):
-            if a == "--extract-only":
+        if a in ("--extract-unknown-only", "--report-only", "--extract_all"):
+            if a == "--extract-unknown-only":
                 if extract_only:
                     return None
                 extract_only = True
@@ -2416,8 +2416,8 @@ def print_usage(stream: Any = None) -> None:
 Cach dung:
   {exe} [--path <folder_hoac_file>]... [--quarantine <thu_muc>]
   {exe} --report-only [--path <folder_hoac_file>]...
-  {exe} --extract-only [--path <folder_hoac_file>]... --quarantine <thu_muc>
-  {exe} --dump-all [--path <folder_hoac_file>]... --quarantine <thu_muc>
+  {exe} --extract-unknown-only [--path <folder_hoac_file>]... --quarantine <thu_muc>
+  {exe} --extract_all [--path <folder_hoac_file>]... --quarantine <thu_muc>
   {exe} -h | --help
 
 Che do:
@@ -2427,23 +2427,24 @@ Che do:
                     suspicious_*.txt luon duoc ghi canh EXE.
   --report-only     Chi quet, ghi report_only_*.txt va suspicious_*.txt canh EXE;
                     khong khu, khong copy file nhiem, khong nhan --quarantine.
-  --extract-only    Chi quet va copy "mau la" vao thu muc --quarantine (bat buoc):
+  --extract-unknown-only
+                    Chi quet va copy "mau la" vao thu muc --quarantine (bat buoc):
                     file verdict=suspect hoac file nhiem ma tool khong khu duoc
                     (khu thu nghiem trong bo nho that bai), giu ten goc, khong khu
                     nguon; extract_report_*.txt va suspicious_*.txt ghi vao thu muc dich.
-  --dump-all        Copy moi file PE hop le (.exe/.dll/.scr/.ocx/.cpl, ke ca
+  --extract_all     Copy moi file PE hop le (.exe/.dll/.scr/.ocx/.cpl, ke ca
                     System32) vao thu muc --quarantine (bat buoc), khong khu,
                     khong loc theo detection; dump_all_*.txt va suspicious_*.txt
                     ghi canh EXE.
 
-Cac che do --report-only, --extract-only, --dump-all loai tru nhau.
+Cac che do --report-only, --extract-unknown-only, --extract_all loai tru nhau.
 
 Tuy chon:
   --path, --path=<folder_hoac_file>
                     Nguon quet (folder hoac file), lap lai duoc nhieu lan.
                     Khong truyen --path thi quet tat ca o dia co dinh/removable.
   --quarantine, --quarantine=<thu_muc>
-                    Thu muc dich. Bat buoc voi --extract-only va --dump-all;
+                    Thu muc dich. Bat buoc voi --extract-unknown-only va --extract_all;
                     tuy chon voi che do mac dinh (backup .infected).
   -h, --help        In huong dan su dung nay roi thoat.
 
@@ -2452,8 +2453,8 @@ Vi du:
   {exe} --path "D:\\Downloads"
   {exe} --path "D:\\Downloads" --quarantine "E:\\MTB_Quarantine"
   {exe} --path "D:\\Downloads" --path "E:\\TaiLieu" --report-only
-  {exe} --path "D:\\Downloads" --extract-only --quarantine "E:\\MTB_Samples"
-  {exe} --path "C:\\Windows\\System32" --dump-all --quarantine "E:\\MTB_PE"
+  {exe} --path "D:\\Downloads" --extract-unknown-only --quarantine "E:\\MTB_Samples"
+  {exe} --path "C:\\Windows\\System32" --extract_all --quarantine "E:\\MTB_PE"
   {exe} --help
 
 Exit code: 0 = hoan tat khong loi; 1 = con file khong doc duoc/that bai; 2 = sai tham so.
@@ -2567,13 +2568,13 @@ def main():
     try:
         with open(report_path, "w", encoding="utf-8") as rf:
             if extract_only:
-                rf.write("MTB/Expiros extract-only report\n")
+                rf.write("MTB/Expiros extract-unknown-only report\n")
                 rf.write(
                     "Che do: chi trich xuat mau la (suspect hoac infected khong khu duoc), khong khu\n"
                 )
                 rf.write("Thu muc dich: %s\n" % extract_dir)
             elif dump_all:
-                rf.write("MTB/Expiros dump-all report\n")
+                rf.write("MTB/Expiros extract_all report\n")
                 rf.write(
                     "Che do: copy moi file PE hop le, khong khu, khong loc detection\n"
                 )
@@ -2876,7 +2877,7 @@ def main():
     elif dump_all:
         n_failed = n_pe_valid - n_dumped
         report_line(
-            "\n[=] XONG sau %.1fs (che do dump-all, khong khu): gap=%d doc=%d pe_hop_le=%d da_copy=%d that_bai=%d nhiem=%d suspect=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
+            "\n[=] XONG sau %.1fs (che do extract_all, khong khu): gap=%d doc=%d pe_hop_le=%d da_copy=%d that_bai=%d nhiem=%d suspect=%d bo_qua_lon=%d khong_doc_duoc=%d loi=%d"
             % (
                 time.time() - t0,
                 n_seen,

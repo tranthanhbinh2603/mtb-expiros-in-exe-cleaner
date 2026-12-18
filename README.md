@@ -27,13 +27,13 @@ MTB-Expiros-In-Exe-Cleaner.exe --report-only
 - Nếu có file nghi nhiễm mà tool không thể cắt được, muốn gửi mẫu lên cho mình, bạn có thể xuất dữ liệu bằng dòng lệnh này ra 1 folder nào, nén vào và gửi lên các dịch vụ như [limewire](https://limewire.com/) sau đó mở Issues trên repo này:
 
 ```
-MTB-Expiros-In-Exe-Cleaner.exe --extract-only --quarantine E:\MTB_Samples
+MTB-Expiros-In-Exe-Cleaner.exe --extract-unknown-only --quarantine E:\MTB_Samples
 ```
 
 - Nếu bạn muốn backup hoặc có mẫu thì dùng câu lệnh này:
 
 ```
-MTB-Expiros-In-Exe-Cleaner.exe --dump-all --quarantine E:\MTB_PE
+MTB-Expiros-In-Exe-Cleaner.exe --extract_all --quarantine E:\MTB_PE
 ```
 
 - Sau đó chạy câu lệnh này để cắt MTB Expiros:

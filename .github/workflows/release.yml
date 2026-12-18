@@ -79,12 +79,12 @@ jobs:
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected cleaner --quarantine summary' }
           if (-not (Get-ChildItem -LiteralPath $repo -Filter 'rescue_report_*.txt' -ErrorAction SilentlyContinue)) { throw 'Cleaner --quarantine did not write report next to script' }
 
-          $out = & python mtb_expiros_in_exe_cleaner.py --extract-only --path $work 2>&1 | Out-String
+          $out = & python mtb_expiros_in_exe_cleaner.py --extract-unknown-only --path $work 2>&1 | Out-String
           if ($LASTEXITCODE -ne 2) { throw "Extract-only without --quarantine should exit 2, got $LASTEXITCODE" }
 
           $extractDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-extract'
           if (Test-Path -LiteralPath $extractDest) { Remove-Item -Recurse -Force -LiteralPath $extractDest }
-          $out = & python mtb_expiros_in_exe_cleaner.py --extract-only --path $work --quarantine $extractDest 2>&1 | Out-String
+          $out = & python mtb_expiros_in_exe_cleaner.py --extract-unknown-only --path $work --quarantine $extractDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "Extract-only smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected extract-only smoke test summary' }
@@ -100,7 +100,7 @@ jobs:
 
           $dumpDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-smoke-dump'
           if (Test-Path -LiteralPath $dumpDest) { Remove-Item -Recurse -Force -LiteralPath $dumpDest }
-          $out = & python mtb_expiros_in_exe_cleaner.py --dump-all --path $work --quarantine $dumpDest 2>&1 | Out-String
+          $out = & python mtb_expiros_in_exe_cleaner.py --extract_all --path $work --quarantine $dumpDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "Dump-all smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_copy=0' -or $out -notmatch 'pe_hop_le=0') { throw 'Unexpected dump-all smoke test summary' }
@@ -197,12 +197,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "EXE cleaner --quarantine smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'nhiem=0' -or $out -notmatch 'thanh_cong=0') { throw 'Unexpected EXE cleaner --quarantine summary' }
 
-          $out = & $exe --extract-only --path $work 2>&1 | Out-String
+          $out = & $exe --extract-unknown-only --path $work 2>&1 | Out-String
           if ($LASTEXITCODE -ne 2) { throw "EXE extract-only without --quarantine should exit 2, got $LASTEXITCODE" }
 
           $extractDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-extract'
           if (Test-Path -LiteralPath $extractDest) { Remove-Item -Recurse -Force -LiteralPath $extractDest }
-          $out = & $exe --extract-only --path $work --quarantine $extractDest 2>&1 | Out-String
+          $out = & $exe --extract-unknown-only --path $work --quarantine $extractDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE extract-only smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_trich_xuat=0' -or $out -notmatch 'khong_doc_duoc=0') { throw 'Unexpected EXE extract-only summary' }
@@ -216,7 +216,7 @@ jobs:
 
           $dumpDest = Join-Path $env:RUNNER_TEMP 'mtb-cleaner-exe-smoke-dump'
           if (Test-Path -LiteralPath $dumpDest) { Remove-Item -Recurse -Force -LiteralPath $dumpDest }
-          $out = & $exe --dump-all --path $work --quarantine $dumpDest 2>&1 | Out-String
+          $out = & $exe --extract_all --path $work --quarantine $dumpDest 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -ne 0) { throw "EXE dump-all smoke test failed with exit code $LASTEXITCODE" }
           if ($out -notmatch 'da_copy=0' -or $out -notmatch 'pe_hop_le=0') { throw 'Unexpected EXE dump-all summary' }
@@ -269,19 +269,19 @@ jobs:
             .\MTB-Expiros-In-Exe-Cleaner.exe --report-only --path "D:\Downloads"
 
             # Extract-only mode: copy only anomalous samples (verdict=suspect or infected that cannot be cleaned) to the required destination
-            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-only --path "D:\Downloads" --quarantine "E:\MTB_Samples"
+            .\MTB-Expiros-In-Exe-Cleaner.exe --extract-unknown-only --path "D:\Downloads" --quarantine "E:\MTB_Samples"
 
             # Dump-all mode: copy every valid PE file (including System32) regardless of detection
-            .\MTB-Expiros-In-Exe-Cleaner.exe --dump-all --path "C:\Windows\System32" --quarantine "E:\MTB_PE"
+            .\MTB-Expiros-In-Exe-Cleaner.exe --extract_all --path "C:\Windows\System32" --quarantine "E:\MTB_PE"
             ```
 
             - `--path` accepts a folder or file and can be repeated. Without `--path`, all fixed/removable drives are scanned.
             - A suspicious-file list (`suspicious_*.txt`, verdict=suspect) is written only when at least one suspect file is found; no empty file is created.
             - Default mode cleans in place; `.infected` backups are written only when `--quarantine` is supplied.
             - `--report-only` writes reports and does not clean or copy infected files; it rejects `--quarantine`.
-            - `--extract-only` requires `--quarantine` and copies only anomalous samples (verdict=suspect or infected files the cleaner cannot clean, tested in memory), keeping original names (`.1`, `.2` on collisions), writing `extract_report_*.txt` and `suspicious_*.txt` to the destination.
-            - `--dump-all` requires `--quarantine` and copies every valid PE file (`.exe/.dll/.scr/.ocx/.cpl`, including System32) without detection filtering.
-            - Report and suspicious-list txt files are written next to the EXE, except in `--extract-only` where both go to the destination folder.
+            - `--extract-unknown-only` requires `--quarantine` and copies only anomalous samples (verdict=suspect or infected files the cleaner cannot clean, tested in memory), keeping original names (`.1`, `.2` on collisions), writing `extract_report_*.txt` and `suspicious_*.txt` to the destination.
+            - `--extract_all` requires `--quarantine` and copies every valid PE file (`.exe/.dll/.scr/.ocx/.cpl`, including System32) without detection filtering.
+            - Report and suspicious-list txt files are written next to the EXE, except in `--extract-unknown-only` where both go to the destination folder.
             - No silent skipping: directory reparse points are followed with cycle detection, Windows App Execution Alias `.exe` reparse points are resolved to their real target and scanned, and every unreadable file/directory is reported as `[KHONG DOC DUOC]`/`[KHONG TRUY CAP]` with `khong_doc_duoc=N` in the summary (exit code 1 if any remain).
             - Removes MTB/Expiros loader, encrypted body, hooks and injected section region (including the scattered `.text` code-cave loader that hijacks an import thunk such as `_initterm` or `memset`, and the 38-byte in-place/copy decryptor variant).
             - Restores section metadata, PE checksum, overlay alignment and certificate directory.
