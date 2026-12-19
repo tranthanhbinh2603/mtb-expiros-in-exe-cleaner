@@ -1,7 +1,9 @@
+import concurrent.futures
 import ctypes
 import hashlib
 import io
 import itertools
+import multiprocessing
 import os
 import re
 import stat
@@ -9,12 +11,13 @@ import struct
 import subprocess
 import sys
 import time
+from collections import deque
 from typing import Any
 
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -1915,13 +1918,15 @@ def save_quarantine(qdir: str, src_path: str, data: bytes) -> str:
     while True:
         suffix = ".infected" if n == 0 else ".%d.infected" % n
         cand = os.path.join(qdir, base + suffix)
-        if not os.path.exists(cand):
+        try:
             with open(cand, "xb") as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
             return cand
-        n += 1
+        except FileExistsError:
+            n += 1
+            continue
 
 
 def save_extracted_sample(dest_dir: str, src_path: str, data: bytes) -> str:
@@ -2341,6 +2346,260 @@ def unique_txt_path(directory: str, prefix: str, stamp: str) -> str:
     return cand
 
 
+def process_file_entry(
+    p: str,
+    extract_only: bool,
+    report_only: bool,
+    dump_all: bool,
+    quarantine_dir: str,
+    extract_dir: str | None,
+    max_bytes: int,
+) -> tuple[list[tuple[str, str]], dict[str, int]]:
+    events: list[tuple[str, str]] = []
+    cnt: dict[str, int] = {}
+
+    def bump(key: str, amount: int = 1) -> None:
+        cnt[key] = cnt.get(key, 0) + amount
+
+    def rep(msg: str) -> None:
+        events.append(("report", msg))
+
+    def out(msg: str) -> None:
+        events.append(("print", msg))
+
+    def suspect_line(p: str, rec: dict[str, Any], suffix: str) -> None:
+        line = "%s | %s%s" % (p, rec.get("error") or "khong xac minh duoc", suffix)
+        events.append(("suspect", line))
+
+    bump("seen")
+    try:
+        size = os.path.getsize(p)
+    except OSError as e:
+        bump("unread")
+        rep("[KHONG DOC DUOC] %s | loi=khong doc duoc size: %s" % (p, e))
+        return events, cnt
+    if max_bytes and size > max_bytes:
+        bump("skip_big")
+        return events, cnt
+    read_only_mode = extract_only or report_only or dump_all
+    data: bytes | None = None
+    read_path = p
+    read_err: Exception | None = None
+    try:
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except PermissionError:
+            if read_only_mode:
+                raise
+            fix_file_access(p)
+            with open(p, "rb") as f:
+                data = f.read()
+    except Exception as e:
+        read_err = e
+        resolved = resolve_reparse_target(p)
+        if resolved:
+            if os.path.isfile(resolved):
+                try:
+                    with open(resolved, "rb") as f:
+                        data = f.read()
+                    read_path = resolved
+                    read_err = None
+                except Exception as e2:
+                    read_err = e2
+            else:
+                read_err = FileNotFoundError(
+                    "alias tro den %s khong ton tai" % resolved
+                )
+    if data is None:
+        bump("unread")
+        rep("[KHONG DOC DUOC] %s | loi=%s" % (p, read_err))
+        return events, cnt
+    bump("read")
+    extra = " | nguon_thuc_te=%s" % read_path if read_path != p else ""
+    try:
+        r = phan_tich(data)
+    except Exception as e:
+        out("[!] loi phan tich: %s (%s)" % (p, e))
+        bump("err")
+        return events, cnt
+    verdict = r.get("verdict")
+    if verdict == "suspect":
+        bump("suspect")
+        suspect_line(p, r, extra)
+        if not (dump_all or extract_only):
+            return events, cnt
+    if verdict == "infected":
+        bump("inf")
+    if dump_all:
+        if is_pe_file(data):
+            bump("pe_valid")
+            sha = sha256(data)
+            try:
+                if extract_dir is None:
+                    raise ValueError("thieu thu muc dich")
+                out_path = save_extracted_sample(extract_dir, p, data)
+                with open(out_path, "rb") as f:
+                    copied = f.read()
+                if sha256(copied) != sha or len(copied) != len(data):
+                    raise ValueError("byte sau khi copy khong khop")
+                bump("dumped")
+                rep(
+                    "[DA COPY] %s | dich=%s | variant=%s | sha256=%s | size=%d%s"
+                    % (
+                        p,
+                        out_path,
+                        r.get("variant") or "-",
+                        sha,
+                        len(data),
+                        extra,
+                    )
+                )
+            except Exception as e:
+                bump("err")
+                rep(
+                    "[THAT BAI] %s | ly_do=khong copy duoc file PE vao thu muc dich: %s | variant=%s | sha_truoc=%s%s"
+                    % (p, e, r.get("variant") or "-", sha, extra)
+                )
+        return events, cnt
+    if report_only:
+        if verdict == "infected":
+            sha = sha256(data)
+            rep(
+                "[PHAT HIEN] %s | variant=%s | sha256=%s | size=%d%s"
+                % (p, r.get("variant"), sha, len(data), extra)
+            )
+        return events, cnt
+    if extract_only:
+        if verdict not in ("suspect", "infected"):
+            return events, cnt
+        sha = sha256(data)
+        if verdict == "suspect":
+            extract_reason = "nghi nhiem (suspect): %s" % (
+                r.get("error") or "khong xac minh duoc"
+            )
+        else:
+            try:
+                clean, _info = khu_file_bytes(data)
+                if phan_tich(clean).get("verdict") != "clean":
+                    raise ValueError("ket qua khu thu nghiem khong sach")
+            except Exception as e:
+                bump("uncleanable")
+                extract_reason = "khong khu duoc: %s" % e
+            else:
+                rep(
+                    "[BO QUA] %s | ly_do=khu duoc (khong phai mau la) | variant=%s | sha256=%s | size=%d%s"
+                    % (p, r.get("variant"), sha, len(data), extra)
+                )
+                return events, cnt
+        try:
+            if extract_dir is None:
+                raise ValueError("thieu thu muc trich xuat")
+            out_path = save_extracted_sample(extract_dir, p, data)
+            with open(out_path, "rb") as f:
+                copied = f.read()
+            if sha256(copied) != sha or len(copied) != len(data):
+                raise ValueError("byte sau khi copy khong khop")
+            bump("extracted")
+            rep(
+                "[DA TRICH XUAT] %s | dich=%s | ly_do=%s | variant=%s | sha256=%s | size=%d%s"
+                % (
+                    p,
+                    out_path,
+                    extract_reason,
+                    r.get("variant") or "-",
+                    sha,
+                    len(data),
+                    extra,
+                )
+            )
+        except Exception as e:
+            bump("err")
+            rep(
+                "[THAT BAI] %s | ly_do=khong copy duoc mau la vao thu muc trich xuat: %s | variant=%s | sha_truoc=%s%s"
+                % (p, e, r.get("variant") or "-", sha, extra)
+            )
+        return events, cnt
+    if verdict != "infected":
+        return events, cnt
+    sha = sha256(data)
+    qpath = ""
+    if quarantine_dir:
+        try:
+            qpath = save_quarantine(quarantine_dir, read_path, data)
+        except Exception as e:
+            bump("err")
+            rep(
+                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=khong copy duoc file nhiem vao quarantine: %s | variant=%s | sha_truoc=%s%s"
+                % (p, e, r.get("variant"), sha, extra)
+            )
+            return events, cnt
+    try:
+        clean, info = khu_file_bytes(data)
+        if phan_tich(clean).get("verdict") != "clean":
+            raise ValueError("ket qua khu khong sach")
+        expected_sha = sha256(clean)
+        write_atomic(read_path, clean)
+        with open(read_path, "rb") as f:
+            after = f.read()
+        if phan_tich(after).get("verdict") != "clean":
+            raise ValueError("file sau khi ghi van con infection")
+        if sha256(after) != expected_sha:
+            raise ValueError("byte sau khi ghi khong khop")
+        bump("clean")
+        co_the_chay, ly_do = _classify_rescue(info)
+        if co_the_chay == "CO":
+            bump("run_ok")
+        else:
+            bump("run_no")
+        rep(
+            "[THANH CONG] %s | co_the_chay=%s | ly_do=%s | variant=%s | quarantine=%s | sha_sau=%s | size_sau=%d%s"
+            % (
+                p,
+                co_the_chay,
+                ly_do,
+                r.get("variant"),
+                qpath or "KHONG",
+                expected_sha,
+                len(clean),
+                extra,
+            )
+        )
+    except Exception as e:
+        bump("err")
+        rep(
+            "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s%s"
+            % (p, e, r.get("variant"), qpath or "KHONG", sha, extra)
+        )
+    return events, cnt
+
+
+def process_file_worker(
+    task: tuple[
+        str,
+        tuple[bool, bool, bool, str, str | None, int],
+    ],
+) -> tuple[list[tuple[str, str]], dict[str, int]]:
+    p, cfg = task
+    try:
+        return process_file_entry(p, *cfg)
+    except Exception as e:
+        return (
+            [
+                (
+                    "report",
+                    "[THAT BAI] %s | co_the_chay=KHONG | ly_do=loi xu ly: %s | variant=- | quarantine=KHONG | sha_truoc=-"
+                    % (p, e),
+                )
+            ],
+            {"seen": 1, "err": 1},
+        )
+
+
+def default_workers() -> int:
+    return max(1, min(4, os.cpu_count() or 1))
+
+
 def parse_args(
     argv: list[str],
 ) -> tuple[bool, bool, bool, str | None, list[str]] | None:
@@ -2604,10 +2863,8 @@ def main():
         except Exception as e:
             print("[!] Khong ghi duoc bao cao: %s" % e, file=sys.stderr, flush=True)
 
-    def suspicious_line(p: str, rec: dict[str, Any], suffix: str) -> None:
+    def suspicious_line(line: str) -> None:
         nonlocal suspicious_created
-        reason = rec.get("error") or "khong xac minh duoc"
-        line = "%s | %s%s" % (p, reason, suffix)
         print("[?] SUSPECT: %s" % line, flush=True)
         try:
             with open(report_path, "a", encoding="utf-8") as rf:
@@ -2632,216 +2889,117 @@ def main():
                 flush=True,
             )
 
-    n_seen = n_read = n_inf = n_clean = n_suspect = n_skip_big = n_err = 0
-    n_run_ok = n_run_no = n_extracted = n_unread = n_uncleanable = 0
-    n_pe_valid = n_dumped = 0
-    read_only_mode = extract_only or report_only or dump_all
+    cnt: dict[str, int] = {}
+
+    def apply_result(events: list[tuple[str, str]], counts: dict[str, int]) -> None:
+        for k, v in counts.items():
+            cnt[k] = cnt.get(k, 0) + v
+        for kind, text in events:
+            if kind == "report":
+                report_line(text)
+            elif kind == "print":
+                print(text, flush=True)
+            else:
+                suspicious_line(text)
+
     walk_errors: list[tuple[str, str]] = []
     t0 = time.time()
     scan_exts = DEFAULT_EXTS
-    for p in iter_files(roots, scan_exts, exclude_dirs, walk_errors):
-        n_seen += 1
+    cfg = (extract_only, report_only, dump_all, quarantine_dir, extract_dir, max_bytes)
+    files_iter = iter_files(roots, scan_exts, exclude_dirs, walk_errors)
+    workers = default_workers()
+    pref: list[str] = []
+    for _ in range(8):
         try:
-            size = os.path.getsize(p)
-        except OSError as e:
-            n_unread += 1
-            report_line("[KHONG DOC DUOC] %s | loi=khong doc duoc size: %s" % (p, e))
-            continue
-        if max_bytes and size > max_bytes:
-            n_skip_big += 1
-            continue
-        data: bytes | None = None
-        read_path = p
-        read_err: Exception | None = None
+            pref.append(next(files_iter))
+        except StopIteration:
+            break
+    if len(pref) >= 8 and workers > 1:
+        chain_it = itertools.chain(pref, files_iter)
+        pending: deque[tuple[concurrent.futures.Future, str]] = deque()
+        exec_pool: concurrent.futures.ProcessPoolExecutor | None = None
+        parallel_done = False
+        max_pending = max(8, workers * 4)
+
+        def refill(pool_now: concurrent.futures.ProcessPoolExecutor) -> None:
+            while len(pending) < max_pending:
+                try:
+                    p = next(chain_it)
+                except StopIteration:
+                    break
+                fut = pool_now.submit(process_file_worker, (p, cfg))
+                pending.append((fut, p))
+
         try:
-            try:
-                with open(p, "rb") as f:
-                    data = f.read()
-            except PermissionError:
-                if read_only_mode:
-                    raise
-                fix_file_access(p)
-                with open(p, "rb") as f:
-                    data = f.read()
+            exec_pool = concurrent.futures.ProcessPoolExecutor(
+                max_workers=workers,
+                mp_context=multiprocessing.get_context("spawn"),
+            )
+            refill(exec_pool)
+            while pending:
+                fut, _p = pending[0]
+                if not fut.done():
+                    concurrent.futures.wait([fut])
+                events, counts = fut.result()
+                pending.popleft()
+                apply_result(events, counts)
+                refill(exec_pool)
+            parallel_done = True
         except Exception as e:
-            read_err = e
-            resolved = resolve_reparse_target(p)
-            if resolved:
-                if os.path.isfile(resolved):
+            print(
+                "[!] da tien trinh loi (%s) - chuyen tuan tu" % e,
+                file=sys.stderr,
+                flush=True,
+            )
+            if exec_pool is not None:
+                try:
+                    exec_pool.shutdown(wait=True, cancel_futures=True)
+                except Exception:
+                    pass
+                exec_pool = None
+        finally:
+            if exec_pool is not None:
+                try:
+                    exec_pool.shutdown(wait=True)
+                except Exception:
+                    pass
+        if not parallel_done:
+            leftover: list[str] = []
+            for fut, p in pending:
+                if fut.done() and not fut.cancelled():
                     try:
-                        with open(resolved, "rb") as f:
-                            data = f.read()
-                        read_path = resolved
-                        read_err = None
-                    except Exception as e2:
-                        read_err = e2
+                        events, counts = fut.result()
+                    except Exception:
+                        leftover.append(p)
+                    else:
+                        apply_result(events, counts)
                 else:
-                    read_err = FileNotFoundError(
-                        "alias tro den %s khong ton tai" % resolved
-                    )
-        if data is None:
-            n_unread += 1
-            report_line("[KHONG DOC DUOC] %s | loi=%s" % (p, read_err))
-            continue
-        n_read += 1
-        extra = " | nguon_thuc_te=%s" % read_path if read_path != p else ""
-        try:
-            r = phan_tich(data)
-        except Exception as e:
-            print("[!] loi phan tich: %s (%s)" % (p, e), flush=True)
-            n_err += 1
-            continue
-        verdict = r.get("verdict")
-        if verdict == "suspect":
-            n_suspect += 1
-            suspicious_line(p, r, extra)
-            if not (dump_all or extract_only):
-                continue
-        if verdict == "infected":
-            n_inf += 1
-        if dump_all:
-            if is_pe_file(data):
-                n_pe_valid += 1
-                sha = sha256(data)
-                try:
-                    if extract_dir is None:
-                        raise ValueError("thieu thu muc dich")
-                    out_path = save_extracted_sample(extract_dir, p, data)
-                    with open(out_path, "rb") as f:
-                        copied = f.read()
-                    if sha256(copied) != sha or len(copied) != len(data):
-                        raise ValueError("byte sau khi copy khong khop")
-                    n_dumped += 1
-                    report_line(
-                        "[DA COPY] %s | dich=%s | variant=%s | sha256=%s | size=%d%s"
-                        % (
-                            p,
-                            out_path,
-                            r.get("variant") or "-",
-                            sha,
-                            len(data),
-                            extra,
-                        )
-                    )
-                except Exception as e:
-                    n_err += 1
-                    report_line(
-                        "[THAT BAI] %s | ly_do=khong copy duoc file PE vao thu muc dich: %s | variant=%s | sha_truoc=%s%s"
-                        % (p, e, r.get("variant") or "-", sha, extra)
-                    )
-            continue
-        if report_only:
-            if verdict == "infected":
-                sha = sha256(data)
-                report_line(
-                    "[PHAT HIEN] %s | variant=%s | sha256=%s | size=%d%s"
-                    % (p, r.get("variant"), sha, len(data), extra)
-                )
-            continue
-        if extract_only:
-            if verdict not in ("suspect", "infected"):
-                continue
-            sha = sha256(data)
-            if verdict == "suspect":
-                extract_reason = "nghi nhiem (suspect): %s" % (
-                    r.get("error") or "khong xac minh duoc"
-                )
-            else:
-                try:
-                    clean, _info = khu_file_bytes(data)
-                    if phan_tich(clean).get("verdict") != "clean":
-                        raise ValueError("ket qua khu thu nghiem khong sach")
-                except Exception as e:
-                    n_uncleanable += 1
-                    extract_reason = "khong khu duoc: %s" % e
-                else:
-                    report_line(
-                        "[BO QUA] %s | ly_do=khu duoc (khong phai mau la) | variant=%s | sha256=%s | size=%d%s"
-                        % (p, r.get("variant"), sha, len(data), extra)
-                    )
-                    continue
-            try:
-                if extract_dir is None:
-                    raise ValueError("thieu thu muc trich xuat")
-                out_path = save_extracted_sample(extract_dir, p, data)
-                with open(out_path, "rb") as f:
-                    copied = f.read()
-                if sha256(copied) != sha or len(copied) != len(data):
-                    raise ValueError("byte sau khi copy khong khop")
-                n_extracted += 1
-                report_line(
-                    "[DA TRICH XUAT] %s | dich=%s | ly_do=%s | variant=%s | sha256=%s | size=%d%s"
-                    % (
-                        p,
-                        out_path,
-                        extract_reason,
-                        r.get("variant") or "-",
-                        sha,
-                        len(data),
-                        extra,
-                    )
-                )
-            except Exception as e:
-                n_err += 1
-                report_line(
-                    "[THAT BAI] %s | ly_do=khong copy duoc mau la vao thu muc trich xuat: %s | variant=%s | sha_truoc=%s%s"
-                    % (p, e, r.get("variant") or "-", sha, extra)
-                )
-            continue
-        if verdict != "infected":
-            continue
-        sha = sha256(data)
-        qpath = ""
-        if quarantine_dir:
-            try:
-                qpath = save_quarantine(quarantine_dir, read_path, data)
-            except Exception as e:
-                n_err += 1
-                report_line(
-                    "[THAT BAI] %s | co_the_chay=KHONG | ly_do=khong copy duoc file nhiem vao quarantine: %s | variant=%s | sha_truoc=%s%s"
-                    % (p, e, r.get("variant"), sha, extra)
-                )
-                continue
-        try:
-            clean, info = khu_file_bytes(data)
-            if phan_tich(clean).get("verdict") != "clean":
-                raise ValueError("ket qua khu khong sach")
-            expected_sha = sha256(clean)
-            write_atomic(read_path, clean)
-            with open(read_path, "rb") as f:
-                after = f.read()
-            if phan_tich(after).get("verdict") != "clean":
-                raise ValueError("file sau khi ghi van con infection")
-            if sha256(after) != expected_sha:
-                raise ValueError("byte sau khi ghi khong khop")
-            n_clean += 1
-            co_the_chay, ly_do = _classify_rescue(info)
-            if co_the_chay == "CO":
-                n_run_ok += 1
-            else:
-                n_run_no += 1
-            report_line(
-                "[THANH CONG] %s | co_the_chay=%s | ly_do=%s | variant=%s | quarantine=%s | sha_sau=%s | size_sau=%d%s"
-                % (
-                    p,
-                    co_the_chay,
-                    ly_do,
-                    r.get("variant"),
-                    qpath or "KHONG",
-                    expected_sha,
-                    len(clean),
-                    extra,
-                )
-            )
-        except Exception as e:
-            n_err += 1
-            report_line(
-                "[THAT BAI] %s | co_the_chay=KHONG | ly_do=%s | variant=%s | quarantine=%s | sha_truoc=%s%s"
-                % (p, e, r.get("variant"), qpath or "KHONG", sha, extra)
-            )
+                    leftover.append(p)
+            leftover.extend(chain_it)
+            for p in leftover:
+                events, counts = process_file_worker((p, cfg))
+                apply_result(events, counts)
+    else:
+        for p in itertools.chain(pref, files_iter):
+            events, counts = process_file_worker((p, cfg))
+            apply_result(events, counts)
     for walk_path, walk_err in walk_errors:
-        n_unread += 1
+        cnt["unread"] = cnt.get("unread", 0) + 1
         report_line("[KHONG TRUY CAP] %s | loi=%s" % (walk_path, walk_err))
+    n_seen = cnt.get("seen", 0)
+    n_read = cnt.get("read", 0)
+    n_inf = cnt.get("inf", 0)
+    n_clean = cnt.get("clean", 0)
+    n_suspect = cnt.get("suspect", 0)
+    n_skip_big = cnt.get("skip_big", 0)
+    n_err = cnt.get("err", 0)
+    n_run_ok = cnt.get("run_ok", 0)
+    n_run_no = cnt.get("run_no", 0)
+    n_extracted = cnt.get("extracted", 0)
+    n_unread = cnt.get("unread", 0)
+    n_uncleanable = cnt.get("uncleanable", 0)
+    n_pe_valid = cnt.get("pe_valid", 0)
+    n_dumped = cnt.get("dumped", 0)
     if extract_only:
         n_failed = n_uncleanable + n_suspect - n_extracted
         report_line(
@@ -2919,4 +3077,8 @@ def main():
 
 
 if __name__ == "__main__":
+    try:
+        multiprocessing.freeze_support()
+    except Exception:
+        pass
     sys.exit(main())
