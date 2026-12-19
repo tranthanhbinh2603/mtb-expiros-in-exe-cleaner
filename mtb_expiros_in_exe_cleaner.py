@@ -17,7 +17,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.1.5"
+APP_VERSION = "1.1.6"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -163,6 +163,42 @@ VARIANTS = {
             (34, 4, 3274447068),
         ],
         "38-byte (E)",
+    ),
+    "21f": (
+        21,
+        [
+            (0, 1, 232),
+            (1, 1, 43),
+            (2, 1, 202),
+            (3, 4, 2277290168),
+            (7, 2, 17280),
+            (9, 4, 2073810675),
+            (13, 4, 800630788),
+            (17, 4, 1765472124),
+        ],
+        "21-byte (F)",
+    ),
+    "36": (
+        36,
+        [
+            (0, 1, 159),
+            (1, 4, 3339216149),
+            (5, 4, 1243393707),
+            (9, 2, 50870),
+            (11, 2, 3395),
+            (13, 2, 37978),
+            (15, 1, 209),
+            (16, 1, 164),
+            (17, 4, 2269797121),
+            (21, 1, 35),
+            (22, 2, 29519),
+            (24, 2, 20506),
+            (26, 2, 4427),
+            (28, 2, 5367),
+            (30, 2, 58819),
+            (32, 4, 4138316109),
+        ],
+        "36-byte",
     ),
     "21": (
         21,
@@ -871,10 +907,16 @@ def trace_loader(pe, start_rva, max_insns=4000):
             if cur in seen:
                 break
             fo = pe.rva2fo(cur)
-            if fo is not None and pe.data[fo : fo + 8] == b"\x00" * 8:
+            if fo is None:
+                break
+            sec = pe.sec_of(cur)
+            rem = pe.data[fo : sec["raw"] + sec["rsize"]] if sec else pe.data[fo:]
+            if len(rem) >= 8 and rem[:8] == b"\x00" * 8:
                 break
             ins = pe.disasm_one(cur)
             if ins is None:
+                if rem and all(b in (0, 204) for b in rem):
+                    break
                 return None
             seen.add(cur)
             covered.append((cur, ins.size))
@@ -1002,8 +1044,15 @@ def _thunk_targets(pe):
             if i < 0 or i + 6 > len(raw):
                 break
             site = sec["va"] + i
-            disp = struct.unpack_from("<i", raw, i + 2)[0]
-            slot = (site + 6 + disp) & 4294967295
+            disp = struct.unpack_from("<I", raw, i + 2)[0]
+            if pe.is64:
+                slot = (site + 6 + disp) & 4294967295
+            else:
+                slot = (
+                    (disp - pe.image_base) & 4294967295
+                    if disp >= pe.image_base
+                    else disp
+                )
             targets.setdefault(site, slot)
             st = i + 1
     return targets
@@ -1027,10 +1076,10 @@ def _count_direct_callers(pe, target_rva):
     return n
 
 
-def _resolve_original_thunk(pe, hook_rva):
+def _pick_preferred_unused_import(pe, hook_rva):
     imps = _import_map(pe)
     if not imps:
-        return None, None, None
+        return None
     used_slots = set(_thunk_targets(pe).values())
     preferred = ("_initterm", "_initterm_e", "memset")
     cands = [
@@ -1045,15 +1094,31 @@ def _resolve_original_thunk(pe, hook_rva):
         if len(picked) == 1:
             cands = picked
     if len(cands) != 1:
+        return None
+    return cands[0]
+
+
+def _make_orig_thunk(pe, hook_rva, slot):
+    if pe.is64:
+        disp = (slot - (hook_rva + 6)) & 4294967295
+    else:
+        disp = (slot + pe.image_base) & 4294967295
+    return b"\xff\x25" + struct.pack("<I", disp)
+
+
+def _resolve_original_thunk(pe, hook_rva):
+    picked = _pick_preferred_unused_import(pe, hook_rva)
+    if picked is None:
         return None, None, None
-    slot, dll, name = cands[0]
+    slot, dll, name = picked
     fo = pe.rva2fo(hook_rva)
     if fo is None or fo + 6 > len(pe.data):
         return None, None, None
-    disp = (slot - (hook_rva + 6)) & 4294967295
+    orig = _make_orig_thunk(pe, hook_rva, slot)
+    disp = struct.unpack_from("<I", orig, 2)[0]
     if pe.data[fo + 5] != (disp >> 24) & 255:
         return None, None, None
-    return b"\xff\x25" + struct.pack("<I", disp), slot, dll + "!" + name
+    return orig, slot, dll + "!" + name
 
 
 def find_thunk_loader_entry(pe):
@@ -1065,12 +1130,17 @@ def find_thunk_loader_entry(pe):
         st = 0
         while True:
             i = raw.find(b"\xe9", st)
-            if i < 0:
+            if i < 0 or i + 6 > len(raw):
                 break
             st = i + 1
-            if i + 12 > len(raw):
-                break
-            if raw[i + 5] != 0 or raw[i + 6 : i + 12] != b"\xcc" * 6:
+            old_pad = (
+                i + 12 <= len(raw)
+                and raw[i + 5] == 0
+                and raw[i + 6 : i + 12] == b"\xcc" * 6
+            )
+            next_thunk = raw[i + 6 : i + 8] == b"\xff\x25"
+            prev_thunk = i >= 6 and raw[i - 6 : i - 4] == b"\xff\x25"
+            if not (old_pad or next_thunk or prev_thunk):
                 continue
             site = sec["va"] + i
             rel = struct.unpack_from("<i", raw, i + 1)[0]
@@ -1087,6 +1157,8 @@ def find_thunk_loader_entry(pe):
             if not cif:
                 continue
             orig, slot, impname = _resolve_original_thunk(pe, site)
+            if not orig:
+                continue
             return {
                 "loader_start": tgt,
                 "trace": tr,
@@ -1364,7 +1436,11 @@ def find_loader_entry(pe):
                     "epilogue_bytes": b"",
                     "hook_len": 0,
                 }
-    return find_thunk_loader_entry(pe) or find_call_stub_loader_entry(pe)
+    return (
+        find_thunk_loader_entry(pe)
+        or find_stub_loader_entry(pe)
+        or find_call_stub_loader_entry(pe)
+    )
 
 
 def _find_call_xref_to(pe, target_rva):
@@ -1382,6 +1458,95 @@ def _find_call_xref_to(pe, target_rva):
             src = sec["va"] + i
             if (src + 5 + rel) & 4294967295 == target_rva:
                 return src
+    return None
+
+
+def _stub_jmp_target(pe, site):
+    cur = site
+    for _ in range(8):
+        ins = pe.disasm_one(cur)
+        if ins is None:
+            return None
+        if ins.mnemonic == "jmp":
+            if not ins.op_str.startswith("0x"):
+                return None
+            try:
+                return int(ins.op_str, 16)
+            except Exception:
+                return None
+        if ins.mnemonic not in (
+            "push",
+            "mov",
+            "movabs",
+            "lea",
+            "sub",
+            "add",
+            "nop",
+            "xor",
+        ):
+            return None
+        cur += ins.size
+        if cur - site > 32:
+            return None
+    return None
+
+
+def find_stub_loader_entry(pe):
+    targets = set()
+    for sec in pe.sections:
+        if not (sec["chars"] & 536870912) or not sec["rsize"]:
+            continue
+        raw = pe.data[sec["raw"] : sec["raw"] + sec["rsize"]]
+        st = 0
+        while True:
+            i = raw.find(b"\xe8", st)
+            if i < 0 or i + 5 > len(raw):
+                break
+            st = i + 1
+            src = sec["va"] + i
+            rel = struct.unpack_from("<i", raw, i + 1)[0]
+            tgt = (src + 5 + rel) & 4294967295
+            if tgt != src and pe.is_exec_rva(tgt):
+                targets.add(tgt)
+    for site in sorted(targets):
+        fo = pe.rva2fo(site)
+        if fo is None:
+            continue
+        b0 = pe.data[fo]
+        if not (
+            b0 == 0xE9
+            or 0x50 <= b0 <= 0x57
+            or b0 in (0xFF, 0x41, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F)
+        ):
+            continue
+        if _stub_jmp_target(pe, site) is None:
+            continue
+        tr = trace_loader(pe, site)
+        if not tr:
+            continue
+        try:
+            cif = _extract_cipher_ops(pe, {"trace": tr, "loader_start": site})
+        except Exception:
+            cif = None
+        if not cif:
+            continue
+        picked = _pick_preferred_unused_import(pe, site)
+        if picked is None:
+            continue
+        slot, dll, name = picked
+        orig = _make_orig_thunk(pe, site, slot)
+        return {
+            "loader_start": site,
+            "trace": tr,
+            "hook_site": site,
+            "hook_kind": "thunk_stub",
+            "trampoline": [],
+            "epilogue_bytes": b"",
+            "hook_len": 6,
+            "orig_thunk": orig,
+            "thunk_slot": slot,
+            "thunk_import": dll + "!" + name,
+        }
     return None
 
 
@@ -1555,7 +1720,9 @@ def _restore_section_and_cut(out, pe, r, info):
             ):
                 orig_name = b".reloc\x00\x00"
     orig_vsize = None
-    if info.get("hook_kind") == "thunk_jmp" and orig_name.startswith(b".reloc"):
+    if info.get("hook_kind") in ("thunk_jmp", "thunk_stub") and orig_name.startswith(
+        b".reloc"
+    ):
         area = out[sec_raw:old_raw_off]
         last_nz = -1
         for k in range(len(area) - 1, -1, -1):
@@ -1766,7 +1933,7 @@ def khu_file_bytes(data):
         for ts in text_secs:
             raw = out[ts["raw"] : ts["raw"] + ts["rsize"]]
             for i in range(len(raw) - 5):
-                if raw[i] not in (232, 233):
+                if raw[i] != 233:
                     continue
                 rel = struct.unpack_from("<i", raw, i + 1)[0]
                 tgt_rva = ts["va"] + i + 5 + rel & 4294967295
@@ -1866,7 +2033,7 @@ def khu_file_bytes(data):
             raise ValueError("hook site khong phai call rel32: %#x" % site)
         out[fo_site : fo_site + 5] = b"\x90" * 5
         info["da_sua_hook"] = True
-    elif hk == "thunk_jmp":
+    elif hk in ("thunk_jmp", "thunk_stub"):
         orig = found.get("orig_thunk")
         if not orig or len(orig) != 6:
             raise ValueError("khong xac dinh duoc thunk goc: %#x" % site)
@@ -1894,7 +2061,7 @@ def khu_file_bytes(data):
         epi = found["epilogue_bytes"] or b""
         if bytes(out[fo_site : fo_site + len(epi)]) != epi:
             raise ValueError("TLS callback epilogue chua duoc khoi phuc")
-    if hk == "thunk_jmp":
+    if hk in ("thunk_jmp", "thunk_stub"):
         orig = found.get("orig_thunk") or b""
         if bytes(out[fo_site : fo_site + 6]) != orig:
             raise ValueError("thunk goc chua duoc khoi phuc")
