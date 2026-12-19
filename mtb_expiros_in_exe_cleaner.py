@@ -17,7 +17,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -143,6 +143,26 @@ VARIANTS = {
             (29, 4, 562292233),
         ],
         "33-byte",
+    ),
+    "38": (
+        38,
+        [
+            (0, 2, 14748),
+            (2, 1, 11),
+            (3, 2, 15140),
+            (5, 4, 2437289260),
+            (9, 4, 2955642676),
+            (13, 2, 47869),
+            (15, 4, 127031222),
+            (19, 2, 18764),
+            (21, 1, 17),
+            (22, 2, 43568),
+            (24, 4, 916403971),
+            (28, 4, 4143793123),
+            (32, 2, 57055),
+            (34, 4, 3274447068),
+        ],
+        "38-byte (E)",
     ),
     "21": (
         21,
@@ -630,6 +650,11 @@ def _dynamic_detect(data, pe):
     suspicious = (
         sec["name"].startswith("UPX1")
         or sec["chars"] & 3758096384 == 3758096384
+        or (
+            sec["chars"] & 536870912
+            and sec["rsize"] > 0
+            and sec["name"].lower() not in (".text", ".code", "code")
+        )
         or u32(data, opt + 56) != expected_soi
     )
     if not suspicious:
@@ -870,6 +895,19 @@ def trace_loader(pe, start_rva, max_insns=4000):
                 cur = ins.address + ins.size
                 continue
             if m == "call":
+                if ins.address == start_rva and ins.op_str.startswith("0x"):
+                    nxt = pe.disasm_one(ins.address + ins.size)
+                    t = _target_of_jmp(ins)
+                    if (
+                        t is not None
+                        and nxt is not None
+                        and nxt.mnemonic
+                        in (
+                            "ret",
+                            "retf",
+                        )
+                    ):
+                        work.append(t)
                 cur = ins.address + ins.size
                 continue
             cur = ins.address + ins.size
@@ -1286,12 +1324,12 @@ def find_loader_entry(pe):
             candidates.append((ep, int(ep_ins.op_str, 16), "ep_jmp"))
         except Exception:
             pass
-    for site, tgt in linear_calls(pe, ep, 128):
+    for site, tgt in linear_calls(pe, ep, 1024):
         candidates.append((site, tgt, "ep_call"))
     for cb in pe.tls_callbacks():
         if not pe.is_exec_rva(cb):
             continue
-        for site, tgt in linear_calls(pe, cb, 64):
+        for site, tgt in linear_calls(pe, cb, 1024):
             candidates.append((site, tgt, "tls_call"))
         candidates.append((cb, cb, "tls_self"))
     for site, tgt, kind in candidates:
@@ -1326,7 +1364,65 @@ def find_loader_entry(pe):
                     "epilogue_bytes": b"",
                     "hook_len": 0,
                 }
-    return find_thunk_loader_entry(pe)
+    return find_thunk_loader_entry(pe) or find_call_stub_loader_entry(pe)
+
+
+def _find_call_xref_to(pe, target_rva):
+    for sec in pe.sections:
+        if not (sec["chars"] & 536870912) or not sec["rsize"]:
+            continue
+        raw = pe.data[sec["raw"] : sec["raw"] + sec["rsize"]]
+        st = 0
+        while True:
+            i = raw.find(b"\xe8", st)
+            if i < 0 or i + 5 > len(raw):
+                break
+            st = i + 1
+            rel = struct.unpack_from("<i", raw, i + 1)[0]
+            src = sec["va"] + i
+            if (src + 5 + rel) & 4294967295 == target_rva:
+                return src
+    return None
+
+
+def find_call_stub_loader_entry(pe):
+    for sec in pe.sections:
+        if not (sec["chars"] & 536870912) or not sec["rsize"]:
+            continue
+        raw = pe.data[sec["raw"] : sec["raw"] + sec["rsize"]]
+        st = 0
+        while True:
+            i = raw.find(b"\xe8", st)
+            if i < 0 or i + 6 > len(raw):
+                break
+            st = i + 1
+            nxt = raw[i + 5]
+            if nxt in (0xC2, 0xCB):
+                if nxt == 0xC2 and i + 8 > len(raw):
+                    continue
+            elif nxt != 0xC3:
+                continue
+            stub_rva = sec["va"] + i
+            rel = struct.unpack_from("<i", raw, i + 1)[0]
+            tgt = (stub_rva + 5 + rel) & 4294967295
+            if tgt == stub_rva or not pe.is_exec_rva(tgt):
+                continue
+            tr = trace_loader(pe, stub_rva)
+            if not tr:
+                continue
+            site = _find_call_xref_to(pe, stub_rva)
+            if site is None:
+                continue
+            return {
+                "loader_start": stub_rva,
+                "trace": tr,
+                "hook_site": site,
+                "hook_kind": "ep_call",
+                "trampoline": [],
+                "epilogue_bytes": b"",
+                "hook_len": 0,
+            }
+    return None
 
 
 def _merge_ranges(runs):
