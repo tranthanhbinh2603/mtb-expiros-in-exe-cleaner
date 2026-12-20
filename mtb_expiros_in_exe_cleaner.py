@@ -17,7 +17,7 @@ from typing import Any
 from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG
 
-APP_VERSION = "1.1.6"
+APP_VERSION = "1.1.7"
 MAX_FILE_MB = 512
 DEFAULT_EXTS = (".exe", ".dll", ".scr", ".ocx", ".cpl")
 SKIP_SUFFIXES = (".infected", ".nhiem", ".khu_tmp", ".khu_mtb_tmp")
@@ -1138,9 +1138,15 @@ def find_thunk_loader_entry(pe):
                 and raw[i + 5] == 0
                 and raw[i + 6 : i + 12] == b"\xcc" * 6
             )
+            short_pad = (
+                not pe.is64
+                and i + 8 <= len(raw)
+                and raw[i + 5] == 0
+                and raw[i + 6 : i + 8] == b"\xcc\xcc"
+            )
             next_thunk = raw[i + 6 : i + 8] == b"\xff\x25"
             prev_thunk = i >= 6 and raw[i - 6 : i - 4] == b"\xff\x25"
-            if not (old_pad or next_thunk or prev_thunk):
+            if not (old_pad or short_pad or next_thunk or prev_thunk):
                 continue
             site = sec["va"] + i
             rel = struct.unpack_from("<i", raw, i + 1)[0]
@@ -1290,6 +1296,39 @@ def find_cookie_func(pe):
                         return cand
                 pos = raw.find(magic, pos + 1)
     return None
+
+
+def find_delphi_init_target(pe, site):
+    if pe.is64:
+        return None
+    fo = pe.rva2fo(pe.ep)
+    if fo is None or fo + 16 > len(pe.data):
+        return None
+    if pe.data[fo : fo + 6] != b"\x55\x8b\xec\x83\xc4\xf0":
+        return None
+    pos = fo + 6
+    if pe.data[pos : pos + 3] == b"\x53\x56\x57":
+        pos += 3
+    if pos + 6 > len(pe.data) or pe.data[pos] != 0xB8:
+        return None
+    if pe.data[pos + 5] != 0xE8 or site != pe.ep + (pos + 5 - fo):
+        return None
+    hits = []
+    for sec in pe.sections:
+        if not (sec["chars"] & 536870912) or not sec["rsize"]:
+            continue
+        raw = pe.data[sec["raw"] : sec["raw"] + sec["rsize"]]
+        st = 0
+        while True:
+            i = raw.find(b"\x53\x8b\xd8\x33\xc0\xa3", st)
+            if i < 0:
+                break
+            st = i + 1
+            if i + 13 <= len(raw) and raw[i + 10 : i + 13] == b"\x6a\x00\xe8":
+                hits.append(sec["va"] + i)
+    if len(hits) != 1:
+        return None
+    return hits[0]
 
 
 def _find_caller_target_near(pe, magic_rva, max_fwd):
@@ -1993,6 +2032,10 @@ def khu_file_bytes(data):
             if not (nxt[:1] == b"\xe9" or nxt == b"\xc2\x00\x00"):
                 cookie = None
     hk = found["hook_kind"]
+    delphi_target = None
+    if hk == "ep_call" and cookie is None:
+        delphi_target = find_delphi_init_target(pe, site)
+    call_target = cookie if cookie is not None else delphi_target
     if hk == "ep_jmp":
         if data[fo_site] != 233:
             raise ValueError("hook site khong phai jmp rel32: %#x" % site)
@@ -2021,12 +2064,15 @@ def khu_file_bytes(data):
             out[fo_site + len(epi) : fo_site + hlen] = b"\xcc" * (hlen - len(epi))
         info["epilogue_tls"] = epi.hex()
         info["da_sua_hook"] = True
-    elif hk in ("ep_call", "tls_call") and cookie is not None:
+    elif hk in ("ep_call", "tls_call") and call_target is not None:
         if data[fo_site] != 232:
             raise ValueError("hook site khong phai call rel32: %#x" % site)
-        rel = cookie - (site + 5)
+        rel = call_target - (site + 5)
         out[fo_site + 1 : fo_site + 5] = struct.pack("<i", rel)
-        info["cookie_func"] = hex(cookie)
+        if cookie is not None:
+            info["cookie_func"] = hex(cookie)
+        else:
+            info["restored_call"] = hex(call_target)
         info["da_sua_hook"] = True
     elif hk in ("ep_call", "tls_call"):
         if data[fo_site] != 232:
@@ -2558,7 +2604,7 @@ def _classify_rescue(info: dict[str, Any]) -> tuple[str, str]:
     overlay = int(info.get("overlay_con_lai") or 0)
     removed = int(info.get("cat_bo_byte") or 0)
     if info.get("hook_kind") in ("ep_call", "tls_call") and (
-        not info.get("cookie_func")
+        not info.get("cookie_func") and not info.get("restored_call")
     ):
         return (
             "KHONG",
