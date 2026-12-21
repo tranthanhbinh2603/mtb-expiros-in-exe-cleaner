@@ -3,7 +3,7 @@
 Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, `.scr`, `.ocx`, `.cpl` và kèm theo hướng dẫn sửa chữa hệ điều hành Windows cho máy bị nhiễm.
 
 ## Lưu ý
-- Đây là 1 sản phẩm của AI - có thể sai sót.
+- Đây là 1 sản phẩm của AI - có thể sai sót và có nhiều thiếu sót.
 - Công cụ tự chạy đa tiến trình (tối đa 4 tiến trình con) khi quét từ 8 file `.exe/.dll/.scr/.ocx/.cpl` trở lên; ít file hơn chạy tuần tự. Không cần thêm tùy chọn CLI; nếu môi trường không spawn được tiến trình con thì tự quay về chạy tuần tự.
 - Không thể cứu 100% các file exe - có file exe sau khi cứu sẽ không chạy được bình thường nữa. Vì payload của virus này đã ăn vào các vị trí nội dung file exe, mà cách thức hoạt động của file này là cắt hoàn toàn payload MTB Expiros trong file.
 - Sau khi chạy xong bắt buộc tải về lại các file exe bị hỏng cũng như cài lại các phần mềm bị hỏng.
@@ -12,7 +12,8 @@ Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, 
 
 ### Bước 0: Chuẩn bị
 
-Sử dụng USB Boot (nên sử dụng USB Boot đa năng như NHV Boot) để boot tránh khi cắt MTB nó lây lại vào các file .exe. 
+Sử dụng USB Boot (nên sử dụng USB Boot đa năng như NHV Boot) hoặc tạo phân vùng Boot ngay trên máy không cần USB để boot tránh khi cắt MTB nó lây lại vào các file .exe. 
+
 TUYỆT ĐỐI KHÔNG CHẠY TOOL CẮT MTB TRÊN WIN ĐANG BỊ NHIỄM VIRUS NÀY. 
 
 ### Bước 1: Chạy công cụ để cắt MTB
@@ -53,9 +54,12 @@ MTB-Expiros-In-Exe-Cleaner.exe --extract_all --quarantine E:\MTB_PE
 
 ### Bước 2: Quét Virus
 
-Chọn 1 trong 2 công cụ này, nếu công cụ nào không chạy được thì chọn công cụ khác:
-- [Kaspersky](https://devbuilds.s.kaspersky-labs.com/devbuilds/KVRT/latest/full/KVRT.exe)
-- [Dr.Web CureIT Free](https://free.drweb.com/download+cureit+free/?ph=9c2c46fcf7e8743130211e7aa00360d3) - nếu link này chết, vui lòng điền form bên dưới trang web [này](https://free.drweb.com/download+cureit+free/) để lấy link mới qua mail đã đăng kí
+Sử dụng công cụ sau: [Kaspersky](https://devbuilds.s.kaspersky-labs.com/devbuilds/KVRT/latest/full/KVRT.exe
+
+Lưu ý: Nhấn Change Settings, tick full (chứ không phải tick 1 phần) phần System Drive và All volumes. 
+Nếu không chạy được, tạm thời thực hiện reboot vào Windows chính.
+Nếu như trong khi quét mà xuất hiện file bị detect "HEUR:Virus.Win32.Generic" hoặc "HEUR:Virus.Win64.Generic" thì bạn vui lòng skip những file đó và copy những file đó, rồi mở Issues gửi file đó lên bằng cách gửi lên các dịch vụ như [limewire](https://limewire.com/)
+
 
 ### Bước 3: Fix sfc hệ điều hành
 
@@ -72,6 +76,7 @@ Sau đó, restart WinPE về Win chính.
 Thực hiện cài đặt Kaspersky Free như theo hướng dẫn [này](https://docs.google.com/document/d/1Yu7sIhF6wgKP8KB_OKygFF_tRM6CS-mZ4fKwuFCArag/edit?tab=t.0)
 
 Sau đó ngay lập tức cập nhật cơ sở dữ liệu và quét toàn bộ máy (tuyệt đối không quét nhanh).
+
 Nếu có yêu cầu khử mã độc mà sau khi khởi động:
 - Đọc báo cáo mà thấy dòng không khử được hoặc không xử lý được;
 - Thông báo yêu cầu khử mã độc xuất hiện lại
@@ -132,11 +137,24 @@ Nếu còn thất bại nữa, bạn sẽ cần phải tải lại dịch vụ m
 
 - Khởi động lại vào Win và nhanh tay (nhắc lại là nhanh tay) làm lại cái khối lệnh khôi phục dịch vụ Windows Installer ở trên. 
 
-### Bước 5: Khôi phục toàn bộ file hệ thống
+### Bước 5: Khôi phục dịch vụ Windows Update
 
-Nếu hệ thống chạy ổn và không còn phải khởi động lại để khử mã độc thì bây giờ là bước để khôi phục lại máy tính về trạng thái bình thường.
+```
+sc query wuauserv >nul 2>&1 || (sc create wuauserv type= share start= demand error= normal binPath= "%SystemRoot%\system32\svchost.exe -k netsvcs -p" depend= rpcss obj= LocalSystem DisplayName= "Windows Update" && sc description wuauserv "Enables the detection, download, and installation of updates for Windows and other programs." && sc sidtype wuauserv unrestricted && sc privs wuauserv SeAuditPrivilege/SeCreateGlobalPrivilege/SeCreatePageFilePrivilege/SeTcbPrivilege/SeAssignPrimaryTokenPrivilege/SeImpersonatePrivilege/SeIncreaseQuotaPrivilege/SeShutdownPrivilege/SeDebugPrivilege/SeBackupPrivilege/SeRestorePrivilege/SeSecurityPrivilege/SeTakeOwnershipPrivilege/SeLoadDriverPrivilege/SeManageVolumePrivilege/SeSystemEnvironmentPrivilege/SeCreateSymbolicLinkPrivilege/SeIncreaseBasePriorityPrivilege && reg add "HKLM\SYSTEM\CurrentControlSet\Services\wuauserv\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\system32\wuaueng.dll" /f && reg add "HKLM\SYSTEM\CurrentControlSet\Services\wuauserv\Parameters" /v ServiceDllUnloadOnStop /t REG_DWORD /d 1 /f && reg add "HKLM\SYSTEM\CurrentControlSet\Services\wuauserv\Parameters" /v ServiceMain /t REG_SZ /d WUServiceMain /f)
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\wuauserv\Parameters" /v ServiceDll >nul 2>&1 || reg add "HKLM\SYSTEM\CurrentControlSet\Services\wuauserv\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\system32\wuaueng.dll" /f
+sc query bits >nul 2>&1 || (sc create bits type= share start= demand error= normal binPath= "%SystemRoot%\System32\svchost.exe -k netsvcs -p" depend= RpcSs obj= LocalSystem DisplayName= "Background Intelligent Transfer Service" && sc description bits "Transfers files in the background using idle network bandwidth." && sc sidtype bits unrestricted && sc privs bits SeCreateGlobalPrivilege/SeImpersonatePrivilege/SeTcbPrivilege/SeAssignPrimaryTokenPrivilege/SeIncreaseQuotaPrivilege/SeDebugPrivilege && reg add "HKLM\SYSTEM\CurrentControlSet\Services\bits\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\System32\qmgr.dll" /f && reg add "HKLM\SYSTEM\CurrentControlSet\Services\bits\Parameters" /v ServiceDllUnloadOnStop /t REG_DWORD /d 1 /f)
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\bits\Parameters" /v ServiceDll >nul 2>&1 || reg add "HKLM\SYSTEM\CurrentControlSet\Services\bits\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\System32\qmgr.dll" /f
+sc query UsoSvc >nul 2>&1 || (sc create UsoSvc type= share start= delayed-auto error= normal binPath= "%SystemRoot%\system32\svchost.exe -k netsvcs -p" depend= rpcss obj= LocalSystem DisplayName= "Update Orchestrator Service" && sc description UsoSvc "Update Orchestrator Service for Windows Update." && sc sidtype UsoSvc unrestricted && sc privs UsoSvc SeAuditPrivilege/SeCreateGlobalPrivilege/SeCreatePageFilePrivilege/SeTcbPrivilege/SeAssignPrimaryTokenPrivilege/SeImpersonatePrivilege/SeIncreaseQuotaPrivilege/SeShutdownPrivilege/SeDebugPrivilege/SeBackupPrivilege/SeRestorePrivilege/SeSecurityPrivilege/SeTakeOwnershipPrivilege/SeLoadDriverPrivilege/SeManageVolumePrivilege/SeSystemEnvironmentPrivilege/SeCreateSymbolicLinkPrivilege/SeIncreaseBasePriorityPrivilege && reg add "HKLM\SYSTEM\CurrentControlSet\Services\UsoSvc\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\system32\usosvc.dll" /f && reg add "HKLM\SYSTEM\CurrentControlSet\Services\UsoSvc\Parameters" /v ServiceDllUnloadOnStop /t REG_DWORD /d 1 /f && reg add "HKLM\SYSTEM\CurrentControlSet\Services\UsoSvc\Parameters" /v ServiceMain /t REG_SZ /d ServiceMain /f)
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\UsoSvc\Parameters" /v ServiceDll >nul 2>&1 || reg add "HKLM\SYSTEM\CurrentControlSet\Services\UsoSvc\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\system32\usosvc.dll" /f
+sc query WaaSMedicSvc >nul 2>&1 || (sc create WaaSMedicSvc type= share start= demand error= normal binPath= "%SystemRoot%\system32\svchost.exe -k wusvcs -p" depend= rpcss obj= LocalSystem DisplayName= "WaaSMedicSvc" && sc description WaaSMedicSvc "Windows Update Medic Service." && sc sidtype WaaSMedicSvc unrestricted && sc privs WaaSMedicSvc SeTcbPrivilege/SeChangeNotifyPrivilege/SeImpersonatePrivilege/SeTakeOwnershipPrivilege/SeSecurityPrivilege/SeBackupPrivilege/SeRestorePrivilege/SeManageVolumePrivilege/SeAssignPrimaryTokenPrivilege && reg add "HKLM\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\System32\WaaSMedicSvc.dll" /f && reg add "HKLM\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc\Parameters" /v ServiceDllUnloadOnStop /t REG_DWORD /d 1 /f && reg add "HKLM\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc\Parameters" /v ServiceMain /t REG_SZ /d ServiceMain /f)
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc\Parameters" /v ServiceDll >nul 2>&1 || reg add "HKLM\SYSTEM\CurrentControlSet\Services\WaaSMedicSvc\Parameters" /v ServiceDll /t REG_EXPAND_SZ /d "%SystemRoot%\System32\WaaSMedicSvc.dll" /f
+sc query TrustedInstaller >nul 2>&1 || (sc create TrustedInstaller type= own start= demand error= normal binPath= "%SystemRoot%\servicing\TrustedInstaller.exe" group= ProfSvc_Group obj= LocalSystem DisplayName= "Windows Modules Installer" && sc description TrustedInstaller "Windows Modules Installer." && sc sidtype TrustedInstaller unrestricted)
+```
 
-Chạy khối lệnh sau:
+
+### Bước 6: Khôi phục toàn bộ file hệ thống
+
+Chạy khối lệnh sau trong CMD quyền Admin:
 
 ```
 DISM /Online /Cleanup-Image /RestoreHealth
@@ -145,3 +163,23 @@ sfc /scannow
 ```
 
 Sau đó quét lại toàn bộ máy (không quét nhanh) với Kaspersky để chắc chắn.
+
+### Bước 7: Khôi phục dịch vụ (nếu có dịch vụ nào có vấn đề thì sửa dịch vụ đó)
+
+#### Khôi phục dịch vụ Activation
+
+Dán vào CMD quyền Admin:
+
+```
+sc query sppsvc >nul 2>&1 || (sc create sppsvc type= own start= auto error= normal binPath= "%SystemRoot%\system32\sppsvc.exe" depend= RpcSs obj= "NT AUTHORITY\NetworkService" DisplayName= "Software Protection" && sc description sppsvc "Enables the download, installation, and enforcement of digital licenses for Windows and Windows applications." && sc sidtype sppsvc unrestricted && sc privs sppsvc SeAuditPrivilege/SeChangeNotifyPrivilege/SeCreateGlobalPrivilege/SeImpersonatePrivilege)
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc\TriggerInfo\0" /v GUID >nul 2>&1 || reg add "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc\TriggerInfo\0" /v Type /t REG_DWORD /d 20 /f
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc\TriggerInfo\0" /v GUID >nul 2>&1 || reg add "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc\TriggerInfo\0" /v Action /t REG_DWORD /d 1 /f
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc\TriggerInfo\0" /v GUID >nul 2>&1 || reg add "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc\TriggerInfo\0" /v GUID /t REG_BINARY /d da8a52f55fbe144f8aefa95de7281161 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc" /v DelayedAutoStart /t REG_DWORD /d 0 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\sppsvc" /v LaunchProtected /t REG_DWORD /d 1 /f
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform" /v InactivityShutdownDelay /t REG_DWORD /d 604800 /f /reg:64
+reg add "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform" /v InactivityShutdownDelay /t REG_DWORD /d 604800 /f /reg:32
+shutdown /r /t 20
+```
+
+### Khôi phục dịch vụ Windows Search
