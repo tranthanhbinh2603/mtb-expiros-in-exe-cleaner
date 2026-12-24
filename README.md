@@ -4,7 +4,6 @@ Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, 
 
 ## Lưu ý
 - Đây là 1 sản phẩm của AI - có thể sai sót và có nhiều thiếu sót.
-- Công cụ tự chạy đa tiến trình (tối đa 4 tiến trình con) khi quét từ 8 file `.exe/.dll/.scr/.ocx/.cpl` trở lên; ít file hơn chạy tuần tự. Không cần thêm tùy chọn CLI; nếu môi trường không spawn được tiến trình con thì tự quay về chạy tuần tự.
 - Không thể cứu 100% các file exe - có file exe sau khi cứu sẽ không chạy được bình thường nữa. Vì payload của virus này đã ăn vào các vị trí nội dung file exe, mà cách thức hoạt động của file này là cắt hoàn toàn payload MTB Expiros trong file.
 - Sau khi chạy xong bắt buộc tải về lại các file exe bị hỏng cũng như cài lại các phần mềm bị hỏng.
 
@@ -12,7 +11,7 @@ Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, 
 
 ### Bước 0: Chuẩn bị
 
-Sử dụng USB Boot (nên sử dụng USB Boot đa năng như NHV Boot) hoặc tạo phân vùng Boot ngay trên máy không cần USB để boot tránh khi cắt MTB nó lây lại vào các file .exe. 
+Sử dụng USB Boot (nên sử dụng USB Boot đa năng như NHV Boot) hoặc tạo phân vùng Boot ngay trên máy không cần USB để boot (ở đây sẽ hướng dẫn sử dụng qua  tránh khi cắt MTB nó lây lại vào các file .exe. 
 
 TUYỆT ĐỐI KHÔNG CHẠY TOOL CẮT MTB TRÊN WIN ĐANG BỊ NHIỄM VIRUS NÀY. 
 
@@ -86,10 +85,16 @@ Thì bắt buộc gửi mẫu về cho mình bằng cách vào lại WinPE và c
 Nếu trong quá trình cài báo lỗi **Dịch vụ Microsoft Windows Installer được cài đặt không chính xác hoặc bị hư hỏng** thì chạy lại toàn bộ câu lệnh sau trong CMD quyền admin:
 
 ```
-sc create msiserver binPath= "%SystemRoot%\System32\msiexec.exe /V" type= own start= demand error= normal obj= LocalSystem DisplayName= "Windows Installer"
-sc description msiserver "Adds, modifies, and removes applications provided as a Windows Installer (*.msi, *.msp) package."
-sc privs msiserver SeTcbPrivilege/SeCreatePageFilePrivilege/SeLockMemoryPrivilege/SeIncreaseBasePriorityPrivilege/SeCreatePermanentPrivilege/SeAuditPrivilege/SeSecurityPrivilege/SeBackupPrivilege/SeRestorePrivilege/SeSystemEnvironmentPrivilege/SeTakeOwnershipPrivilege/SeIncreaseQuotaPrivilege/SeAssignPrimaryTokenPrivilege/SeLoadDriverPrivilege/SeImpersonatePrivilege
-msiexec /regserver
+sc create msiserver binPath= "%SystemRoot%\System32\msiexec.exe /V" type= own start= demand error= normal obj= LocalSystem depend= rpcss DisplayName= "@%SystemRoot%\system32\msimsg.dll,-27"
+sc description msiserver "@%SystemRoot%\system32\msimsg.dll,-32"
+sc sidtype msiserver unrestricted
+sc privs msiserver
+SeTcbPrivilege/SeCreatePagefilePrivilege/SeLockMemoryPrivilege/SeIncreaseBasePriorityPrivilege/SeCreatePermanentPrivilege/SeAuditPrivilege/SeSecurityPrivilege/SeChangeNotifyPrivilege/SeProfileSingleProc
+essPrivilege/SeImpersonatePrivilege/SeCreateGlobalPrivilege/SeAssignPrimaryTokenPrivilege/SeRestorePrivilege/SeIncreaseQuotaPrivilege/SeShutdownPrivilege/SeTakeOwnershipPrivilege/SeLoadDriverPrivilege/S
+eBackupPrivilege/SeCreateSymbolicLinkPrivilege
+sc failure msiserver reset= 900 actions= restart/120000/restart/300000//
+%SystemRoot%\System32\msiexec.exe /regserver
+%SystemRoot%\SysWOW64\msiexec.exe /regserver
 net start msiserver
 sc query msiserver
 ```
