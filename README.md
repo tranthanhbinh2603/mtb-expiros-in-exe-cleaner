@@ -11,7 +11,11 @@ Công cụ hỗ trợ cắt payload MTB Expiros trong các file `.exe`, `.dll`, 
 
 ### Bước 0: Chuẩn bị
 
-Sử dụng USB Boot (nên sử dụng USB Boot đa năng như NHV Boot) hoặc tạo phân vùng Boot ngay trên máy không cần USB để boot (ở đây sẽ hướng dẫn sử dụng qua  tránh khi cắt MTB nó lây lại vào các file .exe. 
+Sử dụng USB Boot (nên sử dụng USB Boot đa năng như NHV Boot) hoặc tạo phân vùng Boot ngay trên máy không cần USB để boot (ở đây sẽ hướng dẫn sử dụng qua AVL WinPE Master) tránh khi cắt MTB nó lây lại vào các file .exe. 
+
+Đối với AVL WinPE Master, cách cài như sau:
+
+- Lên website [này](https://web.avlwinpe.workers.dev/#downloads) để tải xuống file Iso và AVLToolkit, để cùng trong 1 thư mục
 
 TUYỆT ĐỐI KHÔNG CHẠY TOOL CẮT MTB TRÊN WIN ĐANG BỊ NHIỄM VIRUS NÀY. 
 
